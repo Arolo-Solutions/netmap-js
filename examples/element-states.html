@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Element states</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; color: #222; }
+    body.dark { background: #12121f; color: #ddd; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    body.dark .header, body.dark .sidebar { background: #1e1e33; border-color: #333; }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .main { display: flex; height: calc(100vh - 51px); }
+    #topology { flex: 1; position: relative; min-width: 0; }
+    .sidebar {
+      width: 320px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    #states, #waypoints { font-family: ui-monospace, monospace; white-space: pre-wrap; }
+    #log { list-style: none; font-family: ui-monospace, monospace; }
+    #log li { padding: 4px 0; border-bottom: 1px solid #eee; }
+    #log .ev { font-weight: 600; }
+    @media (max-width: 760px) {
+      .main { flex-direction: column; height: auto; }
+      #topology { flex: none; height: 70vh; }
+      .sidebar { width: auto; border-left: none; border-top: 1px solid #ddd; }
+    }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Element states</h1>
+    <div class="controls">
+      <button id="btn-algo" type="button">Algorithm view</button>
+      <button id="btn-path" type="button">Highlight path</button>
+      <button id="btn-clear" type="button">Clear states</button>
+      <button id="btn-theme" type="button">Toggle theme</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p><b>Algorithm view</b> calls <code>setStates()</code>: links pruned by the algorithm are
+          dashed and grey, a router outside it is greyed out, with the reason in the tooltip.
+          <b>Alt+click</b> a device or a link to exclude it (crossed out) or bring it back, through
+          <code>updateDevice</code> / <code>updateLink</code> with <code>state</code>.
+          <b>Shift+click</b> a link to add a link waypoint: <code>link:click</code> gives
+          <code>at</code> (0 to 1 from the source) and <code>nearest</code>, also on the two
+          parallel links P2-P3 drawn as curves. <b>Highlight path</b> shows that a path stays
+          readable on a pruned link.</p>
+      </section>
+      <section>
+        <h2>getStates()</h2>
+        <div id="states"></div>
+      </section>
+      <section>
+        <h2>Link waypoints (Shift+click)</h2>
+        <div id="waypoints"></div>
+      </section>
+      <section>
+        <h2>Events</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    const m = (igp, te) => ({ igp, te });
+    const link = (id, a, b, igp, te, extra = {}) => ({
+      id, source: { device: a, interface: 'Gi0/0/0', metrics: m(igp, te) },
+      target: { device: b, interface: 'Gi0/0/1', metrics: m(igp, te) }, status: 'up', ...extra
+    });
+
+    const data = {
+      devices: [
+        { id: 'PE1', name: 'PE1', type: 'router', status: 'up', position: { x: 0, y: 150 } },
+        { id: 'P1', name: 'P1', type: 'router', status: 'up', position: { x: 180, y: 40 } },
+        { id: 'P2', name: 'P2', type: 'router', status: 'up', position: { x: 180, y: 260 } },
+        { id: 'P3', name: 'P3', type: 'router', status: 'up', position: { x: 400, y: 260 } },
+        { id: 'P4', name: 'P4', type: 'router', status: 'up', position: { x: 400, y: 40 } },
+        { id: 'P5', name: 'P5', type: 'router', status: 'degraded', position: { x: 290, y: 150 } },
+        { id: 'PE2', name: 'PE2', type: 'router', status: 'up', position: { x: 580, y: 150 } }
+      ],
+      links: [
+        link('PE1-P1', 'PE1', 'P1', 10, 10),
+        link('PE1-P2', 'PE1', 'P2', 10, 10),
+        link('P1-P4', 'P1', 'P4', 10, 30),
+        link('P1-P5', 'P1', 'P5', 10, 10),
+        link('P2-P5', 'P2', 'P5', 10, 10),
+        link('P2-P3a', 'P2', 'P3', 10, 10),
+        link('P2-P3b', 'P2', 'P3', 20, 20),
+        link('P5-P4', 'P5', 'P4', 10, 10),
+        link('P4-PE2', 'P4', 'PE2', 10, 10),
+        link('P3-PE2', 'P3', 'PE2', 10, 10, { directional: true })
+      ],
+      paths: [
+        { id: 'p1', name: 'PE1 to PE2', links: ['PE1-P1', 'P1-P4', 'P4-PE2'], color: '#e8590c', hidden: true }
+      ]
+    };
+
+    // The algorithm view of a Flex-Algo request: what the algorithm cannot use, with the reason.
+    const algoView = {
+      devices: { P5: { state: 'pruned', reason: 'Does not advertise algo 128' } },
+      links: {
+        'P1-P4': { state: 'pruned', reason: 'exclude-any bit 2' },
+        'P1-P5': { state: 'pruned', reason: 'P5 not in algo 128' },
+        'P2-P5': { state: 'pruned', reason: 'P5 not in algo 128' },
+        'P5-P4': { state: 'pruned', reason: 'P5 not in algo 128' },
+        'P2-P3b': { state: 'pruned', reason: 'no TE metric' }
+      }
+    };
+
+    const topo = new NetMap({ container: '#topology', layout: 'manual', controlsPosition: 'top-right', defaultMetric: 'igp' });
+    topo.load(data);
+    topo.fitToView({ animate: false });
+
+    let theme = 'light';
+    let algo = false;
+    const log = [];
+    const waypoints = [];
+
+    function record(type, text, extra = {}) {
+      log.push({ type, ...extra });
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="ev">${type}</span> ${text}`;
+      document.getElementById('log').prepend(li);
+    }
+
+    function show() {
+      document.getElementById('states').textContent = JSON.stringify(topo.getStates(), null, 1);
+      document.getElementById('waypoints').textContent = waypoints
+        .map((w, i) => `WP${i + 1} ${w.link} from ${w.from} (at ${w.at.toFixed(2)})`).join('\n') || '-';
+    }
+
+    // Alt+click toggles 'excluded'; it keeps any other state of the algorithm view underneath.
+    function toggleExcluded(kind, id) {
+      const el = kind === 'device' ? topo.model.getDevice(id) : topo.model.getLink(id);
+      const base = (kind === 'device' ? algoView.devices : algoView.links)[id];
+      const next = el.state === 'excluded'
+        ? (algo && base ? { state: base.state, stateReason: base.reason } : { state: null, stateReason: null })
+        : { state: 'excluded', stateReason: 'Excluded by the request' };
+      if (kind === 'device') topo.updateDevice(id, next); else topo.updateLink(id, next);
+      show();
+    }
+
+    topo.on('device:click', ({ device, event }) => {
+      if (event.altKey) toggleExcluded('device', device.id);
+    });
+    topo.on('link:click', ({ link, event, at, nearest }) => {
+      record('link:click', `${link.id} at ${at.toFixed(2)} nearest ${nearest}`, { link: link.id, at, nearest });
+      if (event.altKey) toggleExcluded('link', link.id);
+      else if (event.shiftKey) {
+        // The click side gives the direction: the link is entered from its nearest end.
+        const from = nearest === 'source' ? link.source.device : link.target.device;
+        waypoints.push({ link: link.id, at, nearest, from });
+        show();
+      }
+    });
+    topo.on('state:change', (s) => record('state:change', `${Object.keys(s.devices).length} devices, ${Object.keys(s.links).length} links`));
+
+    document.getElementById('btn-algo').addEventListener('click', () => {
+      algo = !algo;
+      // Keep the exclusions of the request, replace the rest.
+      const excluded = { devices: {}, links: {} };
+      for (const kind of ['devices', 'links']) {
+        for (const [id, s] of Object.entries(topo.getStates()[kind])) if (s.state === 'excluded') excluded[kind][id] = s;
+      }
+      topo.setStates(algo
+        ? { devices: { ...algoView.devices, ...excluded.devices }, links: { ...algoView.links, ...excluded.links } }
+        : excluded);
+      show();
+    });
+    let pathOn = false;
+    document.getElementById('btn-path').addEventListener('click', () => {
+      pathOn = !pathOn;
+      if (pathOn) topo.highlightPath('p1', { color: '#e8590c' }); else topo.clearPathHighlights();
+    });
+    document.getElementById('btn-clear').addEventListener('click', () => {
+      algo = false;
+      topo.clearStates();
+      show();
+    });
+    document.getElementById('btn-theme').addEventListener('click', () => {
+      theme = theme === 'light' ? 'dark' : 'light';
+      document.body.classList.toggle('dark', theme === 'dark');
+      topo.setTheme(theme);
+    });
+
+    show();
+
+    // For the browser test (test/browser/element-states.sh).
+    window.topo = topo;
+    window.algoView = algoView;
+    window.statesLog = log;
+    window.waypoints = waypoints;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js Example</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .main { display: flex; height: calc(100vh - 49px); }
+    #topology { flex: 1; }
+    .sidebar {
+      width: 280px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin-bottom: 12px; color: #666; }
+    #details { font-size: 12px; }
+    .detail-row { padding: 6px 0; border-bottom: 1px solid #eee; }
+    .detail-label { font-size: 10px; text-transform: uppercase; color: #888; }
+  </style>
+  <link rel="stylesheet" href="../dist/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Network Topology</h1>
+    <div class="controls">
+      <button onclick="topo.showPath('path-1')">Show Path</button>
+      <button onclick="topo.toggleGroupCollapse('core')">Toggle Core</button>
+      <button onclick="topo.toggleGroupCollapse('datacenter')">Toggle DC</button>
+      <button onclick="exportJSON()">Export JSON</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <h2>Details</h2>
+      <div id="details"><p style="color:#999">Click a device</p></div>
+    </div>
+  </div>
+
+  <!-- Load D3 first -->
+  <script src="../vendor/d3.min.js"></script>
+  <!-- Then load NetMap -->
+  <script src="../dist/netmap.js"></script>
+  <script>
+    // Example topology data with fixed positions
+    // CPE position: { x: 1110, y: 692 }
+    const data = {
+      metadata: { name: "Example Network" },
+      devices: [
+        { id: "r1", name: "Core-Router-1", type: "router", status: "up", vendor: "Cisco", model: "ASR9001", routerId: "1.1.1.1", managementIp: "172.16.200.1", position: { x: 824, y: 507 } },
+        { id: "r2", name: "Core-Router-2", type: "router", status: "maintenance", vendor: "Cisco", model: "ASR9001", routerId: "1.1.1.2", managementIp: "172.16.200.2", position: { x: 973, y: 426 } },
+        { id: "r3", name: "Edge-Router-1", type: "router", status: "degraded", vendor: "Juniper", model: "MX480", routerId: "1.1.1.3", managementIp: "172.16.200.3", position: { x: 974, y: 566 } },
+        { id: "fw1", name: "Firewall-1", type: "firewall", status: "up", vendor: "Palo Alto", position: { x: 1217, y: 424 } },
+        { id: "sw1", name: "Switch-DC-1", type: "switch", status: "up", vendor: "Arista", position: { x: 1390, y: 536 } },
+        { id: "sw2", name: "Switch-DC-2", type: "switch", status: "down", vendor: "Arista", position: { x: 1392, y: 384 } },
+        { id: "srv1", name: "Web-Server-1", type: "server", status: "up", position: { x: 1545, y: 541 } },
+        { id: "srv2", name: "DB-Server-1", type: "server", status: "unknown", position: { x: 1544, y: 384 } },
+        { id: "cloud1", name: "AWS Cloud", type: "cloud", status: "up", position: { x: 1098, y: 559 },
+          tooltip: {
+            title: "AWS Cloud Gateway",
+            rows: [
+              { key: "Status", value: "Connected" },
+              { key: "Region", value: "us-east-1" },
+              { divider: true },
+              { header: "VPC Configuration" },
+              { key: "VPC ID", value: "vpc-0abc123def456" },
+              { key: "Subnet", value: "10.0.0.0/16" },
+              { divider: true },
+              { header: "Resources" },
+              { key: "EC2 Instances", value: "12 running" },
+              { key: "RDS Databases", value: "3 active" }
+            ]
+          }
+        },
+        { id: "cust1", name: "Customer-Site", type: "office", status: "up", position: { x: 989, y: 697 } },
+        { id: "cpe1", name: "Home-Router", type: "cpe", status: "up", vendor: "Generic", position: { x: 1110, y: 692 } },
+        { id: "unk1", name: "Unknown-Device", type: "unknown", status: "unknown", position: { x: 1230, y: 692 } }
+      ],
+      links: [
+        { id: "l1", label: "IPv4", source: { device: "r1", interface: "Gi0/0/0/0", utilization: 95, metrics: { igp: 10, delay: 5000 } }, target: { device: "r2", interface: "Gi0/0/0/3", utilization: 45, metrics: { igp: 10, delay: 8000 } }, status: "up", capacity: 10000 },
+        { id: "l2", source: { device: "r1", interface: "Gi0/0/0/1", utilization: 75, metrics: { igp: 20, delay: 3012 } }, target: { device: "r3", interface: "Gi0/0/0", utilization: 25, metrics: { igp: 20, delay: 3089 } }, status: "up", capacity: 10000 },
+        { id: "l3", label: "IPv4", source: { device: "r2", interface: "Gi0/0/0/1", utilization: 55, metrics: { igp: 20, te: 100 } }, target: { device: "fw1", interface: "eth1", utilization: 92, metrics: { igp: 20, te: 105 } }, status: "up", capacity: 10000 },
+        { id: "l4", source: { device: "fw1", interface: "eth2", utilization: 25 }, target: { device: "sw1", interface: "Et1", utilization: 65 }, status: "up", capacity: 10000 },
+        { id: "l5", source: { device: "fw1", interface: "eth3" }, target: { device: "sw2", interface: "Et1" }, status: "down", capacity: 10000 },
+        { id: "l6", source: { device: "sw1", interface: "Et2", utilization: 10 }, target: { device: "srv1", interface: "eth0", utilization: 78 }, status: "up", capacity: 1000 },
+        { id: "l7", source: { device: "sw2", interface: "Et2" }, target: { device: "srv2", interface: "eth0" }, status: "up", capacity: 1000 },
+        { id: "l8", source: { device: "r3", interface: "Gi0/0/1", utilization: 82 }, target: { device: "cloud1", interface: "vpn", utilization: 35 }, type: "tunnel", status: "up", capacity: 1000,
+          tooltip: {
+            title: "AWS Direct Connect",
+            rows: [
+              { key: "Status", value: "Active" },
+              { key: "Connection ID", value: "dxcon-abc123" },
+              { divider: true },
+              { header: "Connection Details" },
+              { key: "Bandwidth", value: "1 Gbps" },
+              { key: "VLAN", value: "101" },
+              { key: "Latency", value: "2.3 ms" },
+              { divider: true },
+              { header: "BGP Session" },
+              { key: "State", value: "Established" },
+              { key: "Prefixes Rx", value: "142" },
+              { key: "Prefixes Tx", value: "56" }
+            ]
+          }
+        },
+        { id: "l9", source: { device: "r3", interface: "Gi0/0/2", utilization: 45 }, target: { device: "cust1", interface: "wan", utilization: 91 }, status: "up", capacity: 100 },
+        { id: "l10", source: { device: "sw1", interface: "Et3" }, target: { device: "sw2", interface: "Et3" }, status: "up", capacity: 10000 },
+        { id: "l11", source: { device: "cust1", interface: "lan", utilization: 62 }, target: { device: "cpe1", interface: "wan", utilization: 15 }, status: "up", capacity: 100 },
+        { id: "l12", source: { device: "r1", interface: "Gi0/0/0/2", utilization: 30, metrics: { igp: 15, delay: 2500 } }, target: { device: "r3", interface: "Gi0/0/3", utilization: 40, metrics: { igp: 15, delay: 2600 } }, status: "up", capacity: 10000 },
+        { id: "l13", source: { device: "r1", interface: "Gi0/0/0/3", utilization: 60, metrics: { igp: 12, delay: 4500 } }, target: { device: "r2", interface: "Gi0/0/0/2", utilization: 55, metrics: { igp: 12, delay: 4800 } }, status: "up", capacity: 10000 },
+        { id: "l14", source: { device: "r1", interface: "Gi0/0/0/4", utilization: 20, metrics: { igp: 8, delay: 6000 } }, target: { device: "r2", interface: "Gi0/0/0/3", utilization: 35, metrics: { igp: 8, delay: 6200 } }, status: "up", capacity: 10000 }
+      ],
+      paths: [
+        { id: "path-1", name: "Core to Customer", status: "up", color: "#cc0000", hidden: true,
+          links: [ "-l1", "l2", "l9" ],
+          // tooltip: {
+          //   title: "Primary Customer Path",
+          //   rows: [
+          //     { key: "Status", value: "Active" },
+          //     { key: "Service ID", value: "SVC-2024-0042" },
+          //     { divider: true },
+          //     { header: "SLA Metrics" },
+          //     { key: "Availability", value: "99.99%" },
+          //     { key: "Latency Target", value: "< 10ms" },
+          //     { key: "Current Latency", value: "4.2ms" },
+          //     { divider: true },
+          //     { header: "Capacity" },
+          //     { key: "Bandwidth", value: "1 Gbps" },
+          //     { key: "Current Usage", value: "342 Mbps" }
+          //   ]
+          // }
+        }
+      ],
+      groups: [
+        { id: "core", name: "Core", devices: ["r1", "r2", "r3"], highlighted: true, color: "#4a90d9", collapsible: true, icon: "cloud" },
+        { id: "datacenter", name: "DC", devices: ["fw1", "sw1", "sw2", "srv1", "srv2"], highlighted: true, color: "#4ad951", collapsible: true },
+        { id: "cloud", name: "Cloud", devices: ["cloud1"], highlighted: true, color: "#d4d94a" }
+      ]
+    };
+
+    // Initialize with manual layout to use fixed positions
+    const topo = new NetMap.NetMap({
+      container: '#topology',
+      zoom: 1.6,
+      theme: 'light',
+      layout: 'auto',
+      metricBox: true,
+      curveFactor: 10,
+      metrics: {
+        delay: {
+          threshold: 10,
+          case: "capitalize"
+          // hidden: true,
+        },
+      },
+      contextMenu: {
+        device: [
+          { type: 'title', label: 'Device Actions' },
+          { id: 'view-details', label: 'View Details', icon: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 16A8 8 0 1 0 8 0a8 8 0 0 0 0 16zm.93-9.412-1 4.705c-.07.34.029.533.304.533.194 0 .487-.07.686-.246l-.088.416c-.287.346-.92.598-1.465.598-.703 0-1.002-.422-.808-1.319l.738-3.468c.064-.293.006-.399-.287-.47l-.451-.081.082-.381 2.29-.287zM8 5.5a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/></svg>' },
+          { id: 'ping', label: 'Ping Device', icon: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M0 0h1v15h15v1H0zm14.817 3.113a.5.5 0 0 1 .07.704l-4.5 5.5a.5.5 0 0 1-.74.037L7.06 6.767l-3.656 5.027a.5.5 0 0 1-.808-.588l4-5.5a.5.5 0 0 1 .758-.06l2.609 2.61 4.15-5.073a.5.5 0 0 1 .704-.07"/></svg>' },
+          { type: 'divider' },
+          { id: 'configure', label: 'Configure' },
+          { id: 'delete', label: 'Delete', disabled: (device) => device.status === 'up' }
+        ],
+        link: [
+          { type: 'title', label: 'Link Actions' },
+          { id: 'show-details', label: 'Show Details' },
+          { id: 'show-utilization', label: 'Show Utilization' },
+          { type: 'divider' },
+          { id: 'disable', label: 'Disable Link', disabled: (link) => link.status === 'down' }
+        ],
+        path: (path) => [
+          { type: 'title', label: 'Path Actions' },
+          { id: 'toggle-visibility', label: path.hidden ? 'Show Path' : 'Hide Path' },
+          { id: 'highlight', label: 'Highlight Path' },
+          { type: 'divider' },
+          { id: 'path-details', label: 'View Path Details' }
+        ]
+      }
+    });
+
+    // Load data
+    topo.load(data);
+
+    // Toggle collapse when clicking group icon
+    topo.on('group:click', ({ group }) => {
+      topo.toggleGroupCollapse(group.id);
+    });
+
+    // Handle device clicks
+    topo.on('device:click', ({ device }) => {
+      document.getElementById('details').innerHTML = `
+        <div class="detail-row"><div class="detail-label">Name</div>${device.name}</div>
+        <div class="detail-row"><div class="detail-label">Type</div>${device.type}</div>
+        <div class="detail-row"><div class="detail-label">Status</div>${device.status}</div>
+        ${device.vendor ? `<div class="detail-row"><div class="detail-label">Vendor</div>${device.vendor}</div>` : ''}
+        ${device.model ? `<div class="detail-row"><div class="detail-label">Model</div>${device.model}</div>` : ''}
+      `;
+    });
+
+    // Context menu event handlers
+    topo.on('device:contextmenu:view-details', ({ device }) => {
+      console.log('View details for:', device.name);
+      alert(`Viewing details for: ${device.name}\nType: ${device.type}\nStatus: ${device.status}`);
+    });
+
+    topo.on('device:contextmenu:ping', ({ device }) => {
+      console.log('Pinging device:', device.name);
+      alert(`Pinging ${device.name}...`);
+    });
+
+    topo.on('device:contextmenu:configure', ({ device }) => {
+      console.log('Configure device:', device.name);
+      alert(`Opening configuration for: ${device.name}`);
+    });
+
+    topo.on('device:contextmenu:delete', ({ device }) => {
+      console.log('Delete device:', device.name);
+      if (confirm(`Are you sure you want to delete ${device.name}?`)) {
+        alert(`Device ${device.name} deleted (simulated)`);
+      }
+    });
+
+    topo.on('link:contextmenu:show-details', ({ link }) => {
+      console.log('Show link details:', link.id);
+      alert(`Link: ${link.id}\nSource: ${link.source.device} (${link.source.interface})\nTarget: ${link.target.device} (${link.target.interface})\nStatus: ${link.status}`);
+    });
+
+    topo.on('link:contextmenu:show-utilization', ({ link }) => {
+      const srcUtil = link.source.utilization ?? 'N/A';
+      const tgtUtil = link.target.utilization ?? 'N/A';
+      alert(`Link ${link.id} Utilization:\nSource: ${srcUtil}%\nTarget: ${tgtUtil}%`);
+    });
+
+    topo.on('link:contextmenu:disable', ({ link }) => {
+      console.log('Disable link:', link.id);
+      alert(`Link ${link.id} disabled (simulated)`);
+    });
+
+    topo.on('path:contextmenu:toggle-visibility', ({ path }) => {
+      topo.showPath(path.id, path.hidden);
+      console.log('Toggle path visibility:', path.id, 'now visible:', path.hidden);
+    });
+
+    topo.on('path:contextmenu:highlight', ({ path }) => {
+      topo.highlightPath(path.id);
+      console.log('Highlight path:', path.id);
+    });
+
+    topo.on('path:contextmenu:path-details', ({ path }) => {
+      alert(`Path: ${path.name}\nID: ${path.id}\nStatus: ${path.status}\nLinks: ${path.links.join(' → ')}`);
+    });
+
+    // Generic handler to log all context menu actions
+    topo.on('contextmenu:action', ({ type, element, action }) => {
+      console.log(`Context menu action: ${action.id} on ${type}`, element);
+    });
+
+    // Fit after initial render
+    // setTimeout(() => topo.fitToView(), 500);
+
+    // Export JSON function
+    function exportJSON() {
+      const data = topo.exportJSON();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'topology.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+  </script>
+</body>
+</html>

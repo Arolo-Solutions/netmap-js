@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Link kinds</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .controls button, .controls select {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .controls label { font-size: 12px; display: flex; gap: 6px; align-items: center; }
+    .main { display: flex; height: calc(100vh - 51px); }
+    #topology { flex: 1; position: relative; min-width: 0; }
+    .sidebar {
+      width: 300px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    #log { list-style: none; font-family: ui-monospace, monospace; }
+    #log li { padding: 4px 0; border-bottom: 1px solid #eee; }
+    #log .ev { font-weight: 600; }
+    @media (max-width: 700px) {
+      .main { flex-direction: column; height: auto; }
+      #topology { height: 70vh; flex: none; }
+      .sidebar { width: auto; border-left: none; border-top: 1px solid #ddd; }
+    }
+
+    /* A kind of the page's own: same variables as the built-in kinds. */
+    #topology {
+      --netmap-link-backup-color: #0d9488;
+      --netmap-link-backup-width: 2px;
+      --netmap-link-backup-dash: 2, 3;
+    }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Link kinds</h1>
+    <div class="controls">
+      <label>Link
+        <select id="link">
+          <option value="ia1">ASBR-A1 - ASBR-B1 #1</option>
+          <option value="ia2">ASBR-A1 - ASBR-B1 #2</option>
+          <option value="ex1">ASBR-B2 - AS 64999</option>
+          <option value="a2">P-A - ASBR-A1</option>
+        </select>
+      </label>
+      <label>Kind
+        <select id="kind">
+          <option value="">(none)</option>
+          <option value="inter-as">inter-as</option>
+          <option value="exit">exit</option>
+          <option value="backup">backup (page CSS)</option>
+        </select>
+      </label>
+      <button id="btn-path" type="button">Highlight path</button>
+      <button id="btn-theme" type="button">Toggle theme</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p>AS 65001 (left) and AS 65002 (right) are joined by two parallel
+          <code>inter-as</code> links, learned by BGP-LS EPE: a double stroke in their own
+          color, the EPE SID in the tooltip. ASBR-B2 has an <code>exit</code> link towards
+          AS 64999, an AS the map does not manage: a single stroke whose half on the
+          external-AS device (the link target) is dashed.</p>
+        <p>Each kind is styled by the theme variables
+          <code>--netmap-link-&lt;kind&gt;-color</code>, <code>-width</code>,
+          <code>-gap</code>, <code>-dash</code> and <code>-target-dash</code>, in light and
+          dark. The legend lists the kinds on the map. <b>Kind</b> calls
+          <code>updateLink(id, {kind})</code>; <code>backup</code> is defined by this page's
+          CSS. <b>Highlight path</b> highlights a path across one of the inter-AS links.</p>
+      </section>
+      <section>
+        <h2>Events</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    const link = (id, a, b, extra = {}) => ({
+      id,
+      source: { device: a, interface: 'to-' + b, metrics: { igp: 10 } },
+      target: { device: b, interface: 'to-' + a, metrics: { igp: 10 } },
+      status: 'up',
+      ...extra
+    });
+    const epe = (sid, local, remote) => ({
+      title: 'Inter-AS link (EPE)',
+      rows: [
+        { key: 'Peer Adj SID', value: String(sid) },
+        { key: 'Local', value: local },
+        { key: 'Remote', value: remote }
+      ]
+    });
+    const data = {
+      devices: [
+        { id: 'pe-a', name: 'PE-A', type: 'router', position: { x: 0, y: 150 } },
+        { id: 'p-a', name: 'P-A', type: 'router', position: { x: 180, y: 60 } },
+        { id: 'asbr-a1', name: 'ASBR-A1', type: 'router', position: { x: 360, y: 60 } },
+        { id: 'asbr-a2', name: 'ASBR-A2', type: 'router', position: { x: 360, y: 240 } },
+        { id: 'asbr-b1', name: 'ASBR-B1', type: 'router', position: { x: 620, y: 60 } },
+        { id: 'asbr-b2', name: 'ASBR-B2', type: 'router', position: { x: 620, y: 240 } },
+        { id: 'pe-b', name: 'PE-B', type: 'router', position: { x: 800, y: 150 } },
+        { id: 'ext', name: 'AS 64999', type: 'cloud', position: { x: 760, y: 360 } }
+      ],
+      links: [
+        link('a1', 'pe-a', 'p-a'), link('a2', 'p-a', 'asbr-a1'), link('a3', 'pe-a', 'asbr-a2'),
+        link('a4', 'asbr-a1', 'asbr-a2'),
+        link('b1', 'asbr-b1', 'pe-b'), link('b2', 'asbr-b2', 'pe-b'), link('b3', 'asbr-b1', 'asbr-b2'),
+        // Two parallel inter-AS links between the same ASBRs, drawn as curves.
+        { ...link('ia1', 'asbr-a1', 'asbr-b1'), kind: 'inter-as', tooltip: epe(24001, '192.0.2.1', '192.0.2.2') },
+        { ...link('ia2', 'asbr-a1', 'asbr-b1'), kind: 'inter-as', tooltip: epe(24002, '192.0.2.5', '192.0.2.6') },
+        // Exit link: the target is the external-AS device.
+        { ...link('ex1', 'asbr-b2', 'ext'), kind: 'exit', tooltip: epe(24010, '198.51.100.1', '198.51.100.2') }
+      ],
+      paths: [
+        { id: 'pa', name: 'PE-A to PE-B', links: ['a1', 'a2', 'ia2', 'b1'], color: '#db2777', hidden: true }
+      ],
+      groups: [
+        { id: 'as65001', name: 'AS 65001', devices: ['pe-a', 'p-a', 'asbr-a1', 'asbr-a2'], highlighted: true },
+        { id: 'as65002', name: 'AS 65002', devices: ['asbr-b1', 'asbr-b2', 'pe-b'], highlighted: true }
+      ]
+    };
+
+    const topo = new NetMap({
+      container: '#topology',
+      layout: 'manual',
+      controlsPosition: 'top-right',
+      defaultMetric: 'igp',
+      legend: { labels: { backup: 'Backup link' } }
+    });
+    topo.load(data);
+    topo.fitToView();
+
+    let theme = 'light';
+    const log = [];
+    const $ = (id) => document.getElementById(id);
+
+    function record(type, text, extra = {}) {
+      log.push({ type, ...extra });
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="ev">${type}</span> ${text}`;
+      $('log').prepend(li);
+    }
+
+    const show = () => { $('kind').value = topo.model.getLink($('link').value).kind || ''; };
+
+    topo.on('data:update', ({ type, link, newValues }) => {
+      if (type !== 'link') return;
+      record('data:update', `${link.id} ${JSON.stringify(newValues)}`, { id: link.id, newValues });
+      show();
+    });
+    topo.on('link:hover', ({ link }) => record('link:hover', `${link.id} ${link.kind || ''}`, { id: link.id }));
+
+    $('link').addEventListener('change', show);
+    $('kind').addEventListener('change', (e) => topo.updateLink($('link').value, { kind: e.target.value || null }));
+    $('btn-path').addEventListener('click', () => {
+      if (topo.getPathHighlights().length) topo.clearPathHighlights();
+      else topo.highlightPaths([{ id: 'pa', color: '#db2777' }]);
+    });
+    $('btn-theme').addEventListener('click', () => {
+      theme = theme === 'light' ? 'dark' : 'light';
+      topo.setTheme(theme);
+    });
+
+    show();
+
+    // For the browser test (test/browser/link-kinds.sh).
+    window.NetMap = NetMap;
+    window.topo = topo;
+    window.kindLog = log;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

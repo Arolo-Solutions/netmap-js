@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Selection</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .controls label { font-size: 12px; display: flex; gap: 6px; align-items: center; }
+    .controls input[type="color"] { width: 32px; height: 26px; border: 1px solid #ddd; border-radius: 4px; }
+    .main { display: flex; height: calc(100vh - 51px); }
+    #topology { flex: 1; position: relative; }
+    .sidebar {
+      width: 300px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    #selection { font-family: ui-monospace, monospace; white-space: pre-wrap; }
+    #log { list-style: none; font-family: ui-monospace, monospace; }
+    #log li { padding: 4px 0; border-bottom: 1px solid #eee; }
+    #log .ev { font-weight: 600; }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Selection</h1>
+    <div class="controls">
+      <label>Color <input id="color" type="color" value="#2f6fde"></label>
+      <button id="btn-default" type="button">Theme color</button>
+      <button id="btn-path" type="button">Select R1 to Server-1</button>
+      <button id="btn-remove" type="button">Remove selected</button>
+      <button id="btn-clear" type="button">Clear selection</button>
+      <button id="btn-theme" type="button">Toggle theme</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p>Click a device or a link to select it, shift-click to add it to the selection,
+          click the empty canvas to clear it. The page calls <code>select({devices, links},
+          {color})</code> and <code>clearSelection()</code>; NetMap draws the selection and
+          emits <code>selection:change</code>. <b>Theme color</b> drops the custom color.
+          Removing a selected device also drops its links from the selection.</p>
+      </section>
+      <section>
+        <h2>getSelection()</h2>
+        <div id="selection"></div>
+      </section>
+      <section>
+        <h2>Events</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    const data = {
+      devices: [
+        { id: 'r1', name: 'Router-1', type: 'router', status: 'up', position: { x: 0, y: 0 } },
+        { id: 'r2', name: 'Router-2', type: 'router', status: 'up', position: { x: 300, y: 0 } },
+        { id: 'sw1', name: 'Switch-1', type: 'switch', status: 'up', position: { x: 150, y: 200 } },
+        { id: 's1', name: 'Server-1', type: 'server', status: 'up', position: { x: 150, y: 380 } }
+      ],
+      links: [
+        { id: 'l1', source: { device: 'r1', interface: 'eth1' }, target: { device: 'r2', interface: 'eth1' }, status: 'up' },
+        { id: 'l2', source: { device: 'r1', interface: 'eth2' }, target: { device: 'sw1', interface: 'Et1' }, status: 'up' },
+        { id: 'l3', source: { device: 'r2', interface: 'eth2' }, target: { device: 'sw1', interface: 'Et2' }, status: 'down' },
+        { id: 'l4', source: { device: 'sw1', interface: 'Et3' }, target: { device: 's1', interface: 'eth0' }, status: 'up', directional: true }
+      ]
+    };
+
+    const topo = new NetMap({ container: '#topology', layout: 'manual', controlsPosition: 'top-right' });
+    topo.load(data);
+    topo.fitToView();
+
+    // The page's own state: the custom color (null = theme color).
+    let color = null;
+    let theme = 'light';
+    const log = [];
+
+    function record(type, text, extra = {}) {
+      log.push({ type, ...extra });
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="ev">${type}</span> ${text}`;
+      document.getElementById('log').prepend(li);
+    }
+
+    function show() {
+      document.getElementById('selection').textContent = JSON.stringify(topo.getSelection());
+    }
+
+    function selectItem(kind, id, add) {
+      const sel = topo.getSelection();
+      if (!add) { sel.devices = []; sel.links = []; }
+      const list = sel[kind];
+      const at = list.indexOf(id);
+      if (at >= 0 && add) list.splice(at, 1); else if (at < 0) list.push(id);
+      topo.select(sel, { color });
+    }
+
+    topo.on('device:click', ({ device, event }) => selectItem('devices', device.id, event.shiftKey));
+    topo.on('link:click', ({ link, event }) => selectItem('links', link.id, event.shiftKey));
+    topo.on('canvas:click', () => topo.clearSelection());
+    topo.on('selection:change', (s) => {
+      record('selection:change', `devices [${s.devices}] links [${s.links}]`, { selection: s });
+      show();
+    });
+    topo.on('data:remove', ({ type, device, link }) => record('data:remove', `${type} ${(device || link).id}`));
+
+    document.getElementById('color').addEventListener('input', (e) => {
+      color = e.target.value;
+      topo.select(topo.getSelection(), { color });
+    });
+    document.getElementById('btn-default').addEventListener('click', () => {
+      color = null;
+      topo.select(topo.getSelection(), { color });
+    });
+    document.getElementById('btn-path').addEventListener('click', () => {
+      topo.select({ devices: ['r1', 'sw1', 's1'], links: ['l2', 'l4'] }, { color });
+    });
+    document.getElementById('btn-remove').addEventListener('click', () => {
+      const sel = topo.getSelection();
+      for (const id of sel.links) topo.removeLink(id);
+      for (const id of sel.devices) topo.removeDevice(id);
+    });
+    document.getElementById('btn-clear').addEventListener('click', () => topo.clearSelection());
+    document.getElementById('btn-theme').addEventListener('click', () => {
+      theme = theme === 'light' ? 'dark' : 'light';
+      topo.setTheme(theme);
+    });
+
+    show();
+
+    // For the browser test (test/browser/selection.sh).
+    window.NetMap = NetMap;
+    window.topo = topo;
+    window.selLog = log;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

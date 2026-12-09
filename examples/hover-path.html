@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Hover a path from outside</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .main { display: flex; height: calc(100vh - 51px); }
+    #topology { flex: 1; position: relative; min-width: 0; }
+    .sidebar {
+      width: 300px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    .swatch { width: 12px; height: 12px; border-radius: 2px; display: inline-block; vertical-align: middle; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid #eee; }
+    th { color: #888; font-weight: 600; }
+    tbody tr { cursor: default; }
+    tbody tr.hovered { background: #f1f3f5; }
+    td.sid { font-family: ui-monospace, monospace; }
+    #hovered { font-family: ui-monospace, monospace; }
+    #log { list-style: none; font-family: ui-monospace, monospace; }
+    #log li { padding: 4px 0; border-bottom: 1px solid #eee; }
+    @media (max-width: 700px) {
+      .main { flex-direction: column; height: auto; }
+      #topology { height: 60vh; }
+      .sidebar { width: auto; border-left: 0; border-top: 1px solid #ddd; }
+    }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Hover a path from outside</h1>
+    <div class="controls">
+      <button id="btn-hover" type="button">hoverPath(S3)</button>
+      <button id="btn-clear" type="button">clearHoverPath()</button>
+      <button id="btn-theme" type="button">Toggle theme</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p>Hover a row of the SID table: the page calls <code>hoverPath(ids)</code> with every
+          ECMP branch of the segment, and NetMap draws them in the same hovered style as the
+          pointer does. Leaving the row calls <code>clearHoverPath()</code>. Hovering a
+          segment on the map does the same the other way: the page hovers all its branches
+          and marks the row.</p>
+      </section>
+      <section>
+        <h2>SID list</h2>
+        <table>
+          <thead><tr><th>#</th><th>Type</th><th>SID</th><th>Covers</th></tr></thead>
+          <tbody id="sids"></tbody>
+        </table>
+      </section>
+      <section>
+        <h2>getHoveredPaths()</h2>
+        <div id="hovered"></div>
+      </section>
+      <section>
+        <h2>Events</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    const dev = (id, name, x, y) => ({ id, name, type: 'router', status: 'up', position: { x, y } });
+    const link = (id, a, b) => ({ id, source: { device: a, interface: 'to-' + b }, target: { device: b, interface: 'to-' + a }, status: 'up' });
+
+    // Segments: one color each (never the blue of the routers), their ECMP branches as paths.
+    const segments = [
+      { id: 'S1', color: '#e8590c', type: 'node', sid: '16002', covers: 'R1 → R2', paths: ['s1'] },
+      { id: 'S2', color: '#2f9e44', type: 'node', sid: '16005', covers: 'R2 → R5 (ECMP ×2)', paths: ['s2a', 's2b'] },
+      { id: 'S3', color: '#9c36b5', type: 'adj', sid: '24056', covers: 'R5 → R6', paths: ['s3'] }
+    ];
+    const segmentOf = new Map(segments.flatMap(s => s.paths.map(p => [p, s])));
+
+    const data = {
+      devices: [
+        dev('r1', 'R1', 0, 0), dev('r2', 'R2', 200, 0), dev('r3', 'R3', 400, -110),
+        dev('r4', 'R4', 400, 110), dev('r5', 'R5', 600, 0), dev('r6', 'R6', 800, 0)
+      ],
+      links: [
+        link('l12', 'r1', 'r2'), link('l23', 'r2', 'r3'), link('l24', 'r2', 'r4'),
+        link('l35', 'r3', 'r5'), link('l45', 'r4', 'r5'), link('l56', 'r5', 'r6')
+      ],
+      paths: [
+        { id: 's1', name: 'S1', links: ['l12'] },
+        { id: 's2a', name: 'S2 upper', links: ['l23', 'l35'] },
+        { id: 's2b', name: 'S2 lower', links: ['l24', 'l45'] },
+        { id: 's3', name: 'S3', links: ['l56'] }
+      ].map(p => ({ ...p, color: segmentOf.get(p.id).color }))
+    };
+
+    const topo = new NetMap({ container: '#topology', layout: 'manual', controlsPosition: 'top-right' });
+    topo.load(data);
+    topo.fitToView();
+
+    let theme = 'light';
+    const log = [];
+
+    function record(text) {
+      log.push(text);
+      const li = document.createElement('li');
+      li.textContent = text;
+      document.getElementById('log').prepend(li);
+    }
+
+    function hoverSegment(segment) {
+      if (segment) topo.hoverPath(segment.paths); else topo.clearHoverPath();
+      for (const row of document.querySelectorAll('#sids tr')) {
+        row.classList.toggle('hovered', !!segment && row.dataset.segment === segment.id);
+      }
+      document.getElementById('hovered').textContent = topo.getHoveredPaths().join(', ') || '(none)';
+    }
+
+    const tbody = document.getElementById('sids');
+    segments.forEach((s, i) => {
+      const row = document.createElement('tr');
+      row.id = 'row-' + s.id;
+      row.dataset.segment = s.id;
+      row.innerHTML = `<td><span class="swatch" style="background:${s.color}"></span> ${i + 1}</td><td>${s.type}</td><td class="sid">${s.sid}</td><td>${s.covers}</td>`;
+      row.addEventListener('mouseenter', () => hoverSegment(s));
+      row.addEventListener('mouseleave', () => hoverSegment(null));
+      tbody.appendChild(row);
+    });
+
+    // The pointer on one branch hovers the whole segment (the branches are one instruction).
+    topo.on('path:hover', ({ path }) => { record(`path:hover ${path.id}`); hoverSegment(segmentOf.get(path.id)); });
+    topo.on('path:hoverout', ({ path }) => { record(`path:hoverout ${path.id}`); hoverSegment(null); });
+
+    document.getElementById('btn-hover').addEventListener('click', () => hoverSegment(segments[2]));
+    document.getElementById('btn-clear').addEventListener('click', () => hoverSegment(null));
+    document.getElementById('btn-theme').addEventListener('click', () => {
+      theme = theme === 'light' ? 'dark' : 'light';
+      topo.setTheme(theme);
+    });
+
+    hoverSegment(null);
+
+    // For the browser test (test/browser/hover-path.sh).
+    window.topo = topo;
+    window.hoverLog = log;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

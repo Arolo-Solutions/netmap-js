@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Nested and overlapping groups</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .main { display: flex; height: calc(100vh - 49px); }
+    #topology { flex: 1; position: relative; min-width: 0; }
+    .sidebar {
+      width: 320px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    #groups, #log { list-style: none; }
+    #groups li, #log li { padding: 4px 0; border-bottom: 1px solid #eee; display: flex; gap: 6px; align-items: center; }
+    #groups .swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+    #groups .name { flex: 1; }
+    #groups .nest { color: #aaa; }
+    #groups button { font-size: 11px; padding: 2px 6px; border: 1px solid #ddd; border-radius: 3px; background: #fff; cursor: pointer; }
+    #groups button:disabled { color: #bbb; cursor: not-allowed; }
+    #member { font-family: ui-monospace, monospace; }
+    #log { font-family: ui-monospace, monospace; }
+    #log .ev { font-weight: 600; }
+    @media (max-width: 700px) {
+      .main { flex-direction: column; }
+      .sidebar { width: auto; height: 40%; border-left: 0; border-top: 1px solid #ddd; }
+    }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Nested and overlapping groups</h1>
+    <div class="controls">
+      <button id="btn-theme" type="button">Dark theme</button>
+      <button id="btn-fit" type="button">Fit View</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p>The ISIS domain holds Level 2 and two Level 1 areas: the L1/L2 routers
+          (ABR-1, ABR-2) are in their area and in Level 2. BN-1 is a border node, in Level 2
+          of the ISIS domain and in area 0 of the OSPF domain. Drag an area: its L1 routers
+          move, the L1/L2 router stays. Drag a domain: its areas follow, the border node
+          stays. Only groups that overlap no other group can collapse (the DC fabric).
+          Click a device to list its groups.</p>
+      </section>
+      <section>
+        <h2>Groups</h2>
+        <ul id="groups"></ul>
+      </section>
+      <section>
+        <h2>Groups of the clicked device</h2>
+        <div id="member">-</div>
+      </section>
+      <section>
+        <h2>Events</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    const r = (id, name, x, y, type = 'router') => ({ id, name, type, status: 'up', position: { x, y } });
+    const l = (id, a, b) => ({ id, source: { device: a, interface: `to-${b}` }, target: { device: b, interface: `to-${a}` }, status: 'up' });
+
+    const data = {
+      devices: [
+        // ISIS domain: Level 2 backbone, L1/L2 routers, two Level 1 areas
+        r('p1', 'P-1', 100, 0), r('p2', 'P-2', 340, 0),
+        r('abr1', 'ABR-1', 0, 150), r('abr2', 'ABR-2', 440, 150),
+        r('pe1', 'PE-1', -60, 300), r('pe2', 'PE-2', 80, 300),
+        r('pe3', 'PE-3', 380, 300), r('pe4', 'PE-4', 520, 300),
+        // Border node: ISIS Level 2 and OSPF area 0
+        r('bn1', 'BN-1', 640, 0),
+        // OSPF domain: area 0 and area 1, AR-1 is the ABR
+        r('ar1', 'AR-1', 820, 120),
+        r('acc1', 'ACC-1', 740, 280, 'switch'), r('acc2', 'ACC-2', 900, 280, 'switch'),
+        // DC fabric, another AS reached over an inter-AS link
+        r('sp1', 'SPINE-1', 100, 560, 'switch'), r('sp2', 'SPINE-2', 340, 560, 'switch'),
+        r('lf1', 'LEAF-1', 40, 700, 'switch'), r('lf2', 'LEAF-2', 220, 700, 'switch'), r('lf3', 'LEAF-3', 400, 700, 'switch'),
+      ],
+      links: [
+        l('l1', 'p1', 'p2'), l('l2', 'p1', 'abr1'), l('l3', 'p2', 'abr2'), l('l4', 'p2', 'bn1'),
+        l('l5', 'abr1', 'pe1'), l('l6', 'abr1', 'pe2'), l('l7', 'pe1', 'pe2'),
+        l('l8', 'abr2', 'pe3'), l('l9', 'abr2', 'pe4'), l('l10', 'pe3', 'pe4'),
+        l('l11', 'bn1', 'ar1'), l('l12', 'ar1', 'acc1'), l('l13', 'ar1', 'acc2'),
+        l('l14', 'pe2', 'sp1'),
+        l('l15', 'sp1', 'lf1'), l('l16', 'sp1', 'lf2'), l('l17', 'sp1', 'lf3'),
+        l('l18', 'sp2', 'lf1'), l('l19', 'sp2', 'lf2'), l('l20', 'sp2', 'lf3'),
+      ],
+      groups: [
+        { id: 'isis', name: 'AS 65000 ISIS core', color: '#2f6fde', collapsible: true, highlighted: true },
+        { id: 'l2', name: 'Level 2', parent: 'isis', devices: ['p1', 'p2', 'abr1', 'abr2', 'bn1'], color: '#3a6fd0', collapsible: true, highlighted: true },
+        { id: 'area1', name: 'Area 49.0001', parent: 'isis', devices: ['abr1', 'pe1', 'pe2'], color: '#1f9d74', collapsible: true, highlighted: true },
+        { id: 'area2', name: 'Area 49.0002', parent: 'isis', devices: ['abr2', 'pe3', 'pe4'], color: '#1f9d74', collapsible: true, highlighted: true },
+        { id: 'ospf', name: 'OSPF access', color: '#d9822b', collapsible: true, highlighted: true },
+        { id: 'ospf-a0', name: 'Area 0', parent: 'ospf', devices: ['bn1', 'ar1'], color: '#b8641a', collapsible: true, highlighted: true },
+        { id: 'ospf-a1', name: 'Area 1', parent: 'ospf', devices: ['ar1', 'acc1', 'acc2'], color: '#c9a227', collapsible: true, highlighted: true },
+        { id: 'dc', name: 'AS 65010 DC', color: '#8a4fd6', icon: 'cloud', collapsible: true, highlighted: true },
+        { id: 'spine', name: 'Spine', parent: 'dc', devices: ['sp1', 'sp2'], color: '#6c35b5', collapsible: true, highlighted: true },
+        { id: 'leaf', name: 'Leaf', parent: 'dc', devices: ['lf1', 'lf2', 'lf3'], color: '#a77de6', collapsible: true, highlighted: true },
+      ],
+    };
+
+    const topo = new NetMap({ container: '#topology', layout: 'manual', controlsPosition: 'top-right' });
+    topo.load(data);
+    topo.fitToView({ animate: false });
+
+    const log = [];
+    function record(type, text, extra = {}) {
+      log.push({ type, ...extra });
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="ev">${type}</span> ${text}`;
+      document.getElementById('log').prepend(li);
+    }
+
+    // Group list: nesting, collapse state, collapse button disabled when refused.
+    function showGroups() {
+      const list = document.getElementById('groups');
+      list.innerHTML = '';
+      for (const g of data.groups) {
+        const li = document.createElement('li');
+        const collapsed = topo.isGroupCollapsed(g.id);
+        const can = topo.canCollapseGroup(g.id);
+        li.innerHTML = `<span class="swatch" style="background:${g.color}"></span>`
+          + `<span class="name">${g.parent ? '<span class="nest">&#8627; </span>' : ''}${g.name}</span>`;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.group = g.id;
+        btn.textContent = collapsed ? 'Expand' : 'Collapse';
+        btn.disabled = !collapsed && !can;
+        btn.title = can || collapsed ? '' : 'Overlaps another group';
+        btn.addEventListener('click', () => { topo.toggleGroupCollapse(g.id); });
+        li.appendChild(btn);
+        list.appendChild(li);
+      }
+    }
+
+    topo.on('group:click', ({ group }) => topo.toggleGroupCollapse(group.id));
+    topo.on('group:collapse', ({ groupId }) => { record('group:collapse', groupId, { id: groupId }); showGroups(); });
+    topo.on('group:expand', ({ groupId }) => { record('group:expand', groupId, { id: groupId }); showGroups(); });
+    topo.on('group:dragend', ({ group }) => record('group:dragend', group.id, { id: group.id }));
+    topo.on('device:click', ({ device }) => {
+      const groups = topo.getGroupsForDevice(device.id);
+      const direct = topo.getGroupsForDevice(device.id, { direct: true });
+      document.getElementById('member').textContent = `${device.name}: ${groups.join(', ')} (listed by ${direct.join(', ')})`;
+    });
+
+    let dark = false;
+    document.getElementById('btn-theme').addEventListener('click', (e) => {
+      dark = !dark;
+      topo.setTheme(dark ? 'dark' : 'light');
+      e.target.textContent = dark ? 'Light theme' : 'Dark theme';
+    });
+    document.getElementById('btn-fit').addEventListener('click', () => topo.fitToView());
+
+    showGroups();
+
+    // For the browser test (test/browser/nested-groups.sh).
+    window.NetMap = NetMap;
+    window.topo = topo;
+    window.groupLog = log;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

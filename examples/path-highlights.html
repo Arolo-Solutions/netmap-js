@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Path highlights</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .main { display: flex; height: calc(100vh - 51px); }
+    #topology { flex: 1; position: relative; min-width: 0; }
+    .sidebar {
+      width: 300px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    .segment { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
+    .swatch { width: 12px; height: 12px; border-radius: 2px; display: inline-block; }
+    #highlights { font-family: ui-monospace, monospace; white-space: pre-wrap; }
+    #log { list-style: none; font-family: ui-monospace, monospace; }
+    #log li { padding: 4px 0; border-bottom: 1px solid #eee; }
+    @media (max-width: 700px) {
+      .main { flex-direction: column; height: auto; }
+      #topology { height: 60vh; }
+      .sidebar { width: auto; border-left: 0; border-top: 1px solid #ddd; }
+    }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Path highlights</h1>
+    <div class="controls">
+      <button id="btn-all" type="button">Highlight all segments</button>
+      <button id="btn-single" type="button">highlightPath(S2 upper)</button>
+      <button id="btn-link" type="button">highlightLink(R5-R6)</button>
+      <button id="btn-clear" type="button">Clear highlights</button>
+      <button id="btn-theme" type="button">Toggle theme</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p>Each segment is one or more paths (S2 has two ECMP branches). Tick a segment to
+          highlight its paths in its color with <code>highlightPaths([{id, color}])</code>,
+          untick it to remove them with <code>unhighlightPath(id)</code>: the other
+          segments are not touched. A link shared by several highlights takes the color of
+          the last one. <code>highlightPath(id)</code> still replaces every highlight.</p>
+      </section>
+      <section>
+        <h2>Segments</h2>
+        <div id="segments"></div>
+      </section>
+      <section>
+        <h2>getPathHighlights()</h2>
+        <div id="highlights"></div>
+      </section>
+      <section>
+        <h2>Events</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    const dev = (id, name, x, y) => ({ id, name, type: 'router', status: 'up', position: { x, y } });
+    const link = (id, a, b) => ({ id, source: { device: a, interface: 'to-' + b }, target: { device: b, interface: 'to-' + a }, status: 'up' });
+
+    const data = {
+      devices: [
+        dev('r1', 'R1', 0, 0), dev('r2', 'R2', 200, 0), dev('r3', 'R3', 400, -110),
+        dev('r4', 'R4', 400, 110), dev('r5', 'R5', 600, 0), dev('r6', 'R6', 800, 0)
+      ],
+      links: [
+        link('l12', 'r1', 'r2'), link('l23', 'r2', 'r3'), link('l24', 'r2', 'r4'),
+        link('l35', 'r3', 'r5'), link('l45', 'r4', 'r5'), link('l56', 'r5', 'r6')
+      ],
+      paths: [
+        { id: 's1', name: 'S1', links: ['l12'], hidden: true },
+        { id: 's2a', name: 'S2 upper', links: ['l23', 'l35'], hidden: true },
+        { id: 's2b', name: 'S2 lower', links: ['l24', 'l45'], hidden: true },
+        { id: 's3', name: 'S3', links: ['l56'], hidden: true },
+        { id: 'tail', name: 'R4 to R6', links: ['l45', 'l56'], hidden: true }
+      ]
+    };
+
+    // Segments: one color each (never the blue of the routers), their ECMP branches.
+    const segments = [
+      { id: 'S1', color: '#e8590c', paths: ['s1'] },
+      { id: 'S2', color: '#2f9e44', paths: ['s2a', 's2b'] },
+      { id: 'S3', color: '#9c36b5', paths: ['s3'] },
+      { id: 'Tail', color: '#c2255c', paths: ['tail'] }
+    ];
+
+    const topo = new NetMap({ container: '#topology', layout: 'manual', controlsPosition: 'top-right' });
+    topo.load(data);
+    topo.fitToView();
+
+    let theme = 'light';
+    const log = [];
+
+    function show() {
+      document.getElementById('highlights').textContent =
+        topo.getPathHighlights().map(h => `${h.id} ${h.color}`).join('\n') || '(none)';
+      const on = new Set(topo.getPathHighlights().map(h => h.id));
+      for (const s of segments) document.getElementById('seg-' + s.id).checked = s.paths.every(p => on.has(p));
+    }
+
+    function toggle(segment, on) {
+      if (on) topo.highlightPaths(segment.paths.map(id => ({ id, color: segment.color })));
+      else segment.paths.forEach(id => topo.unhighlightPath(id));
+      show();
+    }
+
+    const box = document.getElementById('segments');
+    for (const s of segments) {
+      const row = document.createElement('label');
+      row.className = 'segment';
+      row.innerHTML = `<input type="checkbox" id="seg-${s.id}"> <span class="swatch" style="background:${s.color}"></span> ${s.id} <span style="color:#888">(${s.paths.join(', ')})</span>`;
+      row.querySelector('input').addEventListener('change', (e) => toggle(s, e.target.checked));
+      box.appendChild(row);
+    }
+
+    topo.on('path:highlight', ({ path }) => {
+      log.push(path.id);
+      const li = document.createElement('li');
+      li.textContent = `path:highlight ${path.id}`;
+      document.getElementById('log').prepend(li);
+    });
+
+    document.getElementById('btn-all').addEventListener('click', () => {
+      topo.highlightPaths(segments.slice(0, 3).flatMap(s => s.paths.map(id => ({ id, color: s.color }))));
+      show();
+    });
+    document.getElementById('btn-single').addEventListener('click', () => { topo.highlightPath('s2a'); show(); });
+    document.getElementById('btn-link').addEventListener('click', () => topo.highlightLink('l56', { color: '#1098ad' }));
+    document.getElementById('btn-clear').addEventListener('click', () => { topo.clearPathHighlights(); show(); });
+    document.getElementById('btn-theme').addEventListener('click', () => {
+      theme = theme === 'light' ? 'dark' : 'light';
+      topo.setTheme(theme);
+    });
+
+    show();
+
+    // For the browser test (test/browser/path-highlights.sh).
+    window.topo = topo;
+    window.segments = segments;
+    window.highlightLog = log;
+    window.showHighlights = show;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Group status</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .main { height: calc(100vh - 49px); display: flex; }
+    #topology { flex: 1; position: relative; }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Group status</h1>
+    <div class="controls">
+      <button type="button" data-status="up">Core: up</button>
+      <button type="button" data-status="down">Core: down</button>
+      <button type="button" data-status="booting">Core: booting</button>
+      <button type="button" data-status="">Core: no status</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    // Collapsed groups show their status as a dot at the top right of the icon, with the same
+    // colors as the device status dot. "booting" is a custom status (option status).
+    const data = {
+      devices: [
+        { id: 'r1', name: 'Router-1', type: 'router', status: 'up', position: { x: 0, y: 0 } },
+        { id: 'r2', name: 'Router-2', type: 'router', status: 'up', position: { x: 200, y: 0 } },
+        { id: 'sw1', name: 'Switch-1', type: 'switch', status: 'booting', position: { x: 400, y: 200 } },
+        { id: 'sw2', name: 'Switch-2', type: 'switch', status: 'up', position: { x: 500, y: 200 } },
+        { id: 's1', name: 'Server-1', type: 'server', status: 'up', position: { x: 0, y: 300 } },
+        { id: 'h1', name: 'Host-1', type: 'server', status: 'booting', position: { x: 300, y: 350 } }
+      ],
+      links: [
+        { id: 'l1', source: { device: 'r1', interface: 'eth1' }, target: { device: 'r2', interface: 'eth1' }, status: 'up' },
+        { id: 'l2', source: { device: 'r2', interface: 'eth2' }, target: { device: 'sw1', interface: 'Et1' }, status: 'up' },
+        { id: 'l3', source: { device: 'sw1', interface: 'Et2' }, target: { device: 'sw2', interface: 'Et1' }, status: 'up' },
+        { id: 'l4', source: { device: 'r1', interface: 'eth2' }, target: { device: 's1', interface: 'eth0' }, status: 'up' },
+        { id: 'l5', source: { device: 'sw2', interface: 'Et2' }, target: { device: 'h1', interface: 'eth0' }, status: 'up' }
+      ],
+      groups: [
+        { id: 'core', name: 'Core', devices: ['r1', 'r2'], collapsible: true, collapsed: true, status: 'up' },
+        { id: 'access', name: 'Access', devices: ['sw1', 'sw2'], icon: 'switch', collapsible: true, collapsed: true, status: 'booting' },
+        { id: 'servers', name: 'Servers', devices: ['s1'], collapsible: true, collapsed: true }
+      ]
+    };
+
+    const topo = new NetMap({
+      container: '#topology',
+      layout: 'manual',
+      status: { booting: { color: '#8a2be2' } }
+    });
+    topo.load(data);
+    topo.fitToView({ animate: false });
+
+    for (const btn of document.querySelectorAll('[data-status]')) {
+      btn.addEventListener('click', () => topo.updateGroup('core', { status: btn.dataset.status || null }));
+    }
+
+    // For the browser test (test/browser/group-status.sh).
+    window.topo = topo;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

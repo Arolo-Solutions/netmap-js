@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Pan to a target beside a panel</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; white-space: nowrap; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .controls button[aria-pressed="true"] { background: #2f6fde; border-color: #2f6fde; color: #fff; }
+    .main { display: flex; height: calc(100vh - 49px); }
+    .stage { flex: 1; position: relative; display: flex; }
+    #topology { flex: 1; position: relative; border-right: 1px solid #ddd; }
+    /* The overlay: 320 px wide, 16 px from the left edge of the map, so it hides 336 px. */
+    #panel {
+      position: absolute;
+      top: 16px;
+      bottom: 16px;
+      left: 16px;
+      width: 320px;
+      background: rgba(255, 255, 255, 0.94);
+      border: 1px solid #ccc;
+      border-radius: 6px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+      padding: 16px;
+      font-size: 13px;
+    }
+    #panel[hidden] { display: none; }
+    #panel h2 { font-size: 14px; margin-bottom: 8px; }
+    .sidebar {
+      width: 300px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    #transform { font-weight: 600; font-family: ui-monospace, monospace; }
+    #log { list-style: none; font-family: ui-monospace, monospace; }
+    #log li { padding: 4px 0; border-bottom: 1px solid #eee; }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Pan to a target beside a panel</h1>
+    <div class="controls">
+      <button id="btn-animate" type="button" aria-pressed="true">Animate</button>
+      <button id="btn-center" type="button" aria-pressed="false">Always center</button>
+      <button id="btn-fit" type="button">Fit</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="stage" id="stage">
+      <div id="topology"></div>
+      <div id="panel" hidden>
+        <h2 id="panel-title"></h2>
+        <p>This panel hides the left 336 px of the map. The map pans so the element clicked
+          stays visible beside it.</p>
+      </div>
+    </div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p>Click a device, a link or the collapsed group: a panel opens over the left of the
+          map and <code>panTo(id, {insets: {left: 336}})</code> moves the view, at the same
+          zoom, by the smallest amount that brings the element beside the panel. An element
+          already visible does not move the view. Click the empty canvas to close the panel.</p>
+        <p>"Always center" passes <code>onlyIfHidden: false</code>.</p>
+      </section>
+      <section>
+        <h2>Zoom transform</h2>
+        <div id="transform"></div>
+      </section>
+      <section>
+        <h2>Log</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    const data = {
+      devices: [
+        { id: 'r1', name: 'Router-1', type: 'router', status: 'up', position: { x: 0, y: 0 } },
+        { id: 'r2', name: 'Router-2', type: 'router', status: 'up', position: { x: 700, y: 0 } },
+        { id: 'sw1', name: 'Switch-1', type: 'switch', status: 'up', position: { x: 350, y: 220 } },
+        { id: 's1', name: 'Server-1', type: 'server', status: 'up', position: { x: 0, y: 440 } },
+        { id: 'h1', name: 'Host-1', type: 'server', status: 'up', position: { x: 650, y: 400 } },
+        { id: 'h2', name: 'Host-2', type: 'server', status: 'up', position: { x: 750, y: 480 } }
+      ],
+      links: [
+        { id: 'l1', source: { device: 'r1', interface: 'ethernet-1/1' }, target: { device: 'r2', interface: 'ethernet-1/1' }, status: 'up' },
+        { id: 'l2', source: { device: 'r1', interface: 'ethernet-1/2' }, target: { device: 'sw1', interface: 'Et1' }, status: 'up' },
+        { id: 'l3', source: { device: 'r2', interface: 'ethernet-1/2' }, target: { device: 'sw1', interface: 'Et2' }, status: 'up' },
+        { id: 'l4', source: { device: 'sw1', interface: 'Et3' }, target: { device: 's1', interface: 'eth1' }, status: 'up' },
+        { id: 'l5', source: { device: 'sw1', interface: 'Et4' }, target: { device: 'h1', interface: 'eth1' }, status: 'up' }
+      ],
+      groups: [
+        { id: 'hosts', name: 'Hosts', devices: ['h1', 'h2'], collapsible: true, collapsed: true, icon: 'server' }
+      ]
+    };
+
+    const topo = new NetMap({ container: '#topology', layout: 'manual', autoFit: true, controlsPosition: 'top-right' });
+    topo.load(data);
+
+    const panel = document.getElementById('panel');
+    const PANEL_COVER = 16 + 320;
+    const settings = { animate: true, onlyIfHidden: true };
+
+    const log = [];
+    function record(text) {
+      log.push(text);
+      const li = document.createElement('li');
+      li.textContent = text;
+      document.getElementById('log').prepend(li);
+    }
+
+    function open(kind, id) {
+      document.getElementById('panel-title').textContent = `${kind} ${id}`;
+      panel.hidden = false;
+      topo.panTo(id, { insets: { left: PANEL_COVER }, ...settings });
+      record(`panTo('${id}', {insets: {left: ${PANEL_COVER}}, animate: ${settings.animate}, onlyIfHidden: ${settings.onlyIfHidden}})`);
+    }
+
+    topo.on('device:click', ({ device }) => open('device', device.id));
+    topo.on('link:click', ({ link }) => open('link', link.id));
+    topo.on('group:click', ({ group, event }) => {
+      if (event.target.closest('.netmap-group-expand')) return;
+      open('group', group.id);
+    });
+    topo.on('canvas:click', () => { panel.hidden = true; });
+
+    function showTransform() {
+      const t = d3.zoomTransform(document.querySelector('#topology svg'));
+      document.getElementById('transform').textContent =
+        `x ${t.x.toFixed(1)}, y ${t.y.toFixed(1)}, k ${t.k.toFixed(3)}`;
+    }
+    const zooms = [];
+    topo.on('view:zoom', (e) => { zooms.push(e); showTransform(); });
+
+    for (const [id, key] of [['btn-animate', 'animate'], ['btn-center', 'onlyIfHidden']]) {
+      document.getElementById(id).addEventListener('click', (e) => {
+        settings[key] = !settings[key];
+        const pressed = key === 'onlyIfHidden' ? !settings[key] : settings[key];
+        e.currentTarget.setAttribute('aria-pressed', String(pressed));
+      });
+    }
+    document.getElementById('btn-fit').addEventListener('click', () => topo.fitToView());
+
+    showTransform();
+
+    // For the browser test (test/browser/pan-to.sh).
+    window.NetMap = NetMap;
+    window.topo = topo;
+    window.panLog = log;
+    window.zooms = zooms;
+    window.PANEL_COVER = PANEL_COVER;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

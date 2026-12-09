@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Device Types Reference</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    #topology { width: 100%; height: calc(100vh - 49px); }
+  </style>
+  <link rel="stylesheet" href="../dist/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Device Types Reference</h1>
+  </div>
+
+  <div id="topology"></div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script src="../dist/netmap.js"></script>
+  <script>
+    // All device types arranged in a grid
+    const deviceTypes = [
+      'router', 'switch', 'firewall', 'load-balancer',
+      'server', 'storage', 'wireless', 'cloud',
+      'wan', 'office', 'cpe', 'traffic-generator',
+      'generic', 'unknown'
+    ];
+
+    // Generate devices in a grid layout (4 columns)
+    const spacing = 150;
+    const startX = 200;
+    const startY = 150;
+    const columns = 4;
+
+    const devices = deviceTypes.map((type, index) => ({
+      id: type,
+      name: type,
+      type: type,
+      status: 'up',
+      position: {
+        x: startX + (index % columns) * spacing,
+        y: startY + Math.floor(index / columns) * spacing
+      }
+    }));
+
+    const data = {
+      metadata: { name: "Device Types Reference" },
+      devices: devices,
+      links: []
+    };
+
+    const topo = new NetMap.NetMap({
+      container: '#topology',
+      zoom: 1,
+      theme: 'light',
+      layout: 'manual'
+    });
+
+    topo.load(data);
+  </script>
+</body>
+</html>

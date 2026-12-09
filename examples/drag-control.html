@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Drag control</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .controls button[aria-pressed="true"] { background: #2f6fde; border-color: #2f6fde; color: #fff; }
+    .main { display: flex; height: calc(100vh - 49px); }
+    #topology { flex: 1; position: relative; }
+    .sidebar {
+      width: 300px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    #state { font-weight: 600; }
+    #state.off { color: #d6453d; }
+    #positions, #log { list-style: none; font-family: ui-monospace, monospace; }
+    #positions li, #log li { padding: 4px 0; border-bottom: 1px solid #eee; }
+    #log .ev { font-weight: 600; }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Drag control</h1>
+    <div class="controls">
+      <button id="btn-lock" type="button" aria-pressed="false">Lock (read-only)</button>
+      <button id="btn-fit" type="button">Fit View</button>
+      <button id="btn-clear" type="button">Clear log</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p>Drag a device or the shaded "Core" group to move it. <b>Lock</b> calls
+          <code>setDraggable(false)</code>: devices and groups no longer move, a press on them pans
+          the canvas instead, and clicks still reach the devices. Unlock to drag again.</p>
+      </section>
+      <section>
+        <h2>Dragging</h2>
+        <div id="state">on</div>
+      </section>
+      <section>
+        <h2>Positions</h2>
+        <ul id="positions"></ul>
+      </section>
+      <section>
+        <h2>Events</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    const data = {
+      devices: [
+        { id: 'r1', name: 'Router-1', type: 'router', status: 'up', position: { x: 0, y: 0 } },
+        { id: 'r2', name: 'Router-2', type: 'router', status: 'up', position: { x: 300, y: 0 } },
+        { id: 'sw1', name: 'Switch-1', type: 'switch', status: 'up', position: { x: 150, y: 200 } },
+        { id: 's1', name: 'Server-1', type: 'server', status: 'up', position: { x: 150, y: 380 } }
+      ],
+      links: [
+        { id: 'l1', source: { device: 'r1', interface: 'eth1' }, target: { device: 'r2', interface: 'eth1' }, status: 'up' },
+        { id: 'l2', source: { device: 'r1', interface: 'eth2' }, target: { device: 'sw1', interface: 'Et1' }, status: 'up' },
+        { id: 'l3', source: { device: 'r2', interface: 'eth2' }, target: { device: 'sw1', interface: 'Et2' }, status: 'up' },
+        { id: 'l4', source: { device: 'sw1', interface: 'Et3' }, target: { device: 's1', interface: 'eth0' }, status: 'up' }
+      ],
+      groups: [
+        { id: 'core', name: 'Core', devices: ['r1', 'r2'] }
+      ]
+    };
+
+    const topo = new NetMap({ container: '#topology', layout: 'manual', controlsPosition: 'top-right' });
+    topo.load(data);
+    topo.highlightGroup('core');
+    topo.fitToView();
+
+    const log = [];
+    const fmt = (p) => `${Math.round(p.x)}, ${Math.round(p.y)}`;
+
+    function record(type, text, extra = {}) {
+      log.push({ type, ...extra });
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="ev">${type}</span> ${text}`;
+      document.getElementById('log').prepend(li);
+    }
+
+    function showPositions() {
+      document.getElementById('positions').innerHTML = topo.exportJSON().devices
+        .map((d) => `<li>${d.id}: ${fmt(d.position)}</li>`).join('');
+    }
+
+    function showState() {
+      const on = topo.isDraggable();
+      const state = document.getElementById('state');
+      state.textContent = on ? 'on' : 'off (read-only)';
+      state.classList.toggle('off', !on);
+      const btn = document.getElementById('btn-lock');
+      btn.setAttribute('aria-pressed', String(!on));
+      btn.textContent = on ? 'Lock (read-only)' : 'Unlock';
+    }
+
+    topo.on('device:dragstart', ({ device }) => record('device:dragstart', device.id, { id: device.id }));
+    topo.on('device:dragend', ({ device, x, y }) => {
+      record('device:dragend', `${device.id} at ${fmt({ x, y })}`, { id: device.id, x, y });
+      showPositions();
+    });
+    topo.on('group:dragstart', ({ group }) => record('group:dragstart', group.id, { id: group.id }));
+    topo.on('group:dragend', ({ group }) => {
+      record('group:dragend', group.id, { id: group.id });
+      showPositions();
+    });
+    topo.on('device:click', ({ device }) => record('device:click', device.id, { id: device.id }));
+
+    document.getElementById('btn-lock').addEventListener('click', () => {
+      topo.setDraggable(!topo.isDraggable());
+      showState();
+    });
+    document.getElementById('btn-fit').addEventListener('click', () => topo.fitToView());
+    document.getElementById('btn-clear').addEventListener('click', () => {
+      log.splice(0);
+      document.getElementById('log').innerHTML = '';
+    });
+
+    showPositions();
+    showState();
+
+    // For the browser test (test/browser/drag-control.sh).
+    window.NetMap = NetMap;
+    window.topo = topo;
+    window.dragLog = log;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

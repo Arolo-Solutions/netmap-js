@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Coordinates and canvas events</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .main { display: flex; height: calc(100vh - 49px); }
+    #topology { flex: 1; }
+    .sidebar {
+      width: 300px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    #pointer { font-family: ui-monospace, monospace; }
+    #log { list-style: none; font-family: ui-monospace, monospace; }
+    #log li { padding: 4px 0; border-bottom: 1px solid #eee; }
+    #log .ev { font-weight: 600; }
+    .marker {
+      position: fixed;
+      width: 14px;
+      height: 14px;
+      margin: -7px 0 0 -7px;
+      border-radius: 50%;
+      border: 2px solid #fff;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, .3);
+      pointer-events: none;
+      z-index: 10;
+    }
+    .marker--click { background: #2f6fde; }
+    .marker--contextmenu { background: #d6453d; }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Coordinates and canvas events</h1>
+    <div class="controls">
+      <button id="btn-fit" type="button">Fit View</button>
+      <button id="btn-clear" type="button">Clear markers</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p>Click the empty canvas to drop a blue marker, right-click to drop a red one. Markers are
+          stored in graph coordinates and placed back on screen with <code>graphToScreen</code>, so they
+          follow zoom (mouse wheel) and pan (drag the canvas). Clicking a device or a link is not a canvas click.</p>
+      </section>
+      <section>
+        <h2>Pointer</h2>
+        <div id="pointer">-</div>
+      </section>
+      <section>
+        <h2>Canvas events</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    const data = {
+      devices: [
+        { id: 'r1', name: 'Router-1', type: 'router', status: 'up', position: { x: 0, y: 0 } },
+        { id: 'r2', name: 'Router-2', type: 'router', status: 'up', position: { x: 300, y: 0 } },
+        { id: 'sw1', name: 'Switch-1', type: 'switch', status: 'up', position: { x: 150, y: 200 } }
+      ],
+      links: [
+        { id: 'l1', source: { device: 'r1', interface: 'eth1' }, target: { device: 'r2', interface: 'eth1' }, status: 'up' },
+        { id: 'l2', source: { device: 'r2', interface: 'eth2' }, target: { device: 'sw1', interface: 'Et1' }, status: 'up' }
+      ]
+    };
+
+    const topo = new NetMap({ container: '#topology', layout: 'manual', controlsPosition: 'top-right' });
+    topo.load(data);
+
+    const markers = [];
+    const log = [];
+    const fmt = (p) => `${p.x.toFixed(1)}, ${p.y.toFixed(1)}`;
+
+    function place(marker) {
+      const s = topo.graphToScreen(marker.point);
+      marker.el.style.left = `${s.x}px`;
+      marker.el.style.top = `${s.y}px`;
+    }
+
+    function addMarker(kind, point) {
+      const el = document.createElement('div');
+      el.className = `marker marker--${kind}`;
+      el.dataset.kind = kind;
+      document.body.appendChild(el);
+      const marker = { kind, point, el };
+      markers.push(marker);
+      place(marker);
+    }
+
+    function record(type, { point, event }) {
+      log.push({ type, point, client: { x: event.clientX, y: event.clientY }, prevented: event.defaultPrevented });
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="ev">${type}</span> graph ${fmt(point)}`;
+      document.getElementById('log').prepend(li);
+    }
+
+    topo.on('canvas:click', (detail) => {
+      record('canvas:click', detail);
+      addMarker('click', detail.point);
+    });
+    topo.on('canvas:contextmenu', (detail) => {
+      record('canvas:contextmenu', detail);
+      addMarker('contextmenu', detail.point);
+    });
+    topo.on('device:click', ({ device }) => {
+      log.push({ type: 'device:click', id: device.id });
+    });
+
+    // Markers follow zoom, pan and window resize.
+    topo.on('view:zoom', () => markers.forEach(place));
+    window.addEventListener('resize', () => markers.forEach(place));
+
+    document.getElementById('topology').addEventListener('mousemove', (e) => {
+      const g = topo.screenToGraph({ x: e.clientX, y: e.clientY });
+      document.getElementById('pointer').textContent = `screen ${e.clientX}, ${e.clientY} -> graph ${fmt(g)}`;
+    });
+
+    document.getElementById('btn-fit').addEventListener('click', () => topo.fitToView());
+    document.getElementById('btn-clear').addEventListener('click', () => {
+      markers.splice(0).forEach((m) => m.el.remove());
+      document.getElementById('log').innerHTML = '';
+    });
+
+    // For the browser test (test/browser/canvas-events.sh).
+    window.topo = topo;
+    window.canvasLog = log;
+    window.canvasMarkers = markers;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

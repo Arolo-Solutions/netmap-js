@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Path style</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .controls button, .controls select {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .controls label { font-size: 12px; display: flex; gap: 6px; align-items: center; }
+    .main { display: flex; height: calc(100vh - 51px); }
+    #topology { flex: 1; position: relative; }
+    .sidebar {
+      width: 300px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    #styles { font-family: ui-monospace, monospace; white-space: pre-wrap; }
+    #log { list-style: none; font-family: ui-monospace, monospace; }
+    #log li { padding: 4px 0; border-bottom: 1px solid #eee; }
+    #log .ev { font-weight: 600; }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Path style</h1>
+    <div class="controls">
+      <label>Path
+        <select id="path">
+          <option value="s1-b1">S1 branch via P1</option>
+          <option value="s1-b2">S1 branch via P2</option>
+          <option value="s2">S2</option>
+        </select>
+      </label>
+      <label>Width <input id="width" type="range" min="1" max="10" step="0.5" value="3"></label>
+      <label>Opacity <input id="opacity" type="range" min="0" max="1" step="0.05" value="1"></label>
+      <label><input id="arrow" type="checkbox" checked> Arrow</label>
+      <button id="btn-defaults" type="button">Defaults</button>
+      <button id="btn-theme" type="button">Toggle theme</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p>Each path takes its own <code>width</code> (px, default 3), <code>opacity</code>
+          (0 to 1, default 1) and <code>arrow</code> (default true). The path from PE-1 to PE-2 is
+          two segments: S1 to P3 has two equal-cost branches, drawn thinner and lighter, and
+          S2 goes on to PE-2. Only S2 ends with an arrow: the joint at P3 has none.</p>
+        <p>The controls call <code>updatePath(id, {width, opacity, arrow})</code> on the chosen
+          path. <b>Defaults</b> sets the three fields back to <code>undefined</code>.</p>
+      </section>
+      <section>
+        <h2>Paths</h2>
+        <div id="styles"></div>
+      </section>
+      <section>
+        <h2>Events</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    const link = (id, a, b) => ({ id, source: { device: a, interface: 'to-' + b }, target: { device: b, interface: 'to-' + a }, status: 'up' });
+    const data = {
+      devices: [
+        { id: 'pe1', name: 'PE-1', type: 'router', position: { x: 0, y: 150 } },
+        { id: 'p1', name: 'P1', type: 'router', position: { x: 200, y: 30 } },
+        { id: 'p2', name: 'P2', type: 'router', position: { x: 200, y: 270 } },
+        { id: 'p3', name: 'P3', type: 'router', position: { x: 400, y: 150 } },
+        { id: 'p4', name: 'P4', type: 'router', position: { x: 600, y: 150 } },
+        { id: 'pe2', name: 'PE-2', type: 'router', position: { x: 800, y: 150 } }
+      ],
+      links: [
+        link('l1', 'pe1', 'p1'), link('l2', 'pe1', 'p2'),
+        link('l3', 'p1', 'p3'), link('l4', 'p2', 'p3'),
+        link('l5', 'p3', 'p4'), link('l6', 'p4', 'pe2')
+      ],
+      paths: [
+        // Segment S1: two ECMP branches, same colour, thinner, lighter, no arrow at the joint.
+        { id: 's1-b1', name: 'S1 via P1', links: ['l1', 'l3'], color: '#8e44ad', width: 2, opacity: 0.7, arrow: false },
+        { id: 's1-b2', name: 'S1 via P2', links: ['l2', 'l4'], color: '#8e44ad', width: 2, opacity: 0.7, arrow: false },
+        // Segment S2: where the path really ends, default style (3px, opaque, arrow).
+        { id: 's2', name: 'S2', links: ['l5', 'l6'], color: '#e67e22' }
+      ]
+    };
+
+    const topo = new NetMap({ container: '#topology', layout: 'manual', controlsPosition: 'top-right' });
+    topo.load(data);
+    topo.fitToView();
+
+    let theme = 'light';
+    const log = [];
+    const $ = (id) => document.getElementById(id);
+
+    function record(type, text, extra = {}) {
+      log.push({ type, ...extra });
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="ev">${type}</span> ${text}`;
+      $('log').prepend(li);
+    }
+
+    // The page's own copy of the paths, refreshed from data:update.
+    const paths = new Map(data.paths.map(p => [p.id, p]));
+    const styleOf = (p) => ({ width: p.width ?? 3, opacity: p.opacity ?? 1, arrow: p.arrow !== false });
+
+    function show() {
+      $('styles').textContent = [...paths.values()]
+        .map(p => `${p.id} ${JSON.stringify(styleOf(p))}`)
+        .join('\n');
+      const s = styleOf(paths.get($('path').value));
+      $('width').value = s.width;
+      $('opacity').value = s.opacity;
+      $('arrow').checked = s.arrow;
+    }
+
+    function apply(changes) {
+      topo.updatePath($('path').value, changes);
+    }
+
+    topo.on('data:update', ({ type, path, newValues }) => {
+      if (type !== 'path') return;
+      paths.set(path.id, path);
+      record('data:update', `${path.id} ${JSON.stringify(newValues)}`, { id: path.id, newValues });
+      show();
+    });
+    topo.on('path:hover', ({ path }) => record('path:hover', path.id));
+
+    $('path').addEventListener('change', show);
+    $('width').addEventListener('input', (e) => apply({ width: Number(e.target.value) }));
+    $('opacity').addEventListener('input', (e) => apply({ opacity: Number(e.target.value) }));
+    $('arrow').addEventListener('change', (e) => apply({ arrow: e.target.checked }));
+    $('btn-defaults').addEventListener('click', () => apply({ width: undefined, opacity: undefined, arrow: undefined }));
+    $('btn-theme').addEventListener('click', () => {
+      theme = theme === 'light' ? 'dark' : 'light';
+      topo.setTheme(theme);
+    });
+
+    show();
+
+    // For the browser test (test/browser/path-style.sh).
+    window.NetMap = NetMap;
+    window.topo = topo;
+    window.styleLog = log;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

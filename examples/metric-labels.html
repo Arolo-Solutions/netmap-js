@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Metric labels without overlap</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .controls button, .controls select {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .controls button[aria-pressed="true"] { background: #e8f0fe; border-color: #2f6fde; }
+    .main { display: flex; height: calc(100vh - 51px); }
+    #topology { flex: 1; position: relative; min-width: 0; }
+    .sidebar {
+      width: 300px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    #placements, #stats { list-style: none; font-family: ui-monospace, monospace; }
+    #placements li, #stats li { padding: 3px 0; border-bottom: 1px solid #eee; }
+    #placements li.moved { color: #2f6fde; }
+    #placements li.crowded { color: #e11d48; }
+    @media (max-width: 700px) {
+      .main { flex-direction: column; height: auto; }
+      #topology { height: 60vh; }
+      .sidebar { width: auto; border-left: 0; border-top: 1px solid #ddd; }
+    }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Metric labels without overlap</h1>
+    <div class="controls">
+      <label for="metric">Metric</label>
+      <select id="metric">
+        <option value="">None</option>
+        <option value="igp">IGP</option>
+        <option value="te" selected>TE</option>
+        <option value="delay">Delay</option>
+      </select>
+      <button id="btn-interfaces" type="button" aria-pressed="false">Interface labels</button>
+      <button id="btn-annotations" type="button" aria-pressed="false">Annotations</button>
+      <button id="btn-stress" type="button">Load 3000 links</button>
+      <button id="btn-theme" type="button">Dark theme</button>
+      <button id="btn-fit" type="button">Fit View</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p>With a metric shown (<code>setActiveMetric</code>), each metric label sits at the
+          middle of its link. When it would overlap another metric label, or a device, group,
+          link or interface label, NetMap slides it along its link, then puts it beside the
+          line, and keeps the first free position. Of two colliding labels, the link drawn
+          first keeps the middle.</p>
+        <p>R1-R4 are the two crossing diagonals of the lab, each direction drawn as its own
+          link: their four labels met at the center. On the right, the metric of P5-P6 avoids
+          the custom link label <code>LAG-1</code>. Drag a router, zoom, switch the metric: the labels are placed again. Annotations
+          (S1, WP1) avoid the metric labels where they are drawn.</p>
+      </section>
+      <section>
+        <h2>Placements</h2>
+        <ul id="placements"></ul>
+      </section>
+      <section>
+        <h2>Timings</h2>
+        <ul id="stats"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    // One link per direction, as the topology viewer draws them (TE, IGP, delay).
+    const dir = (a, b, te, igp, delay, extra = {}) => ({
+      id: `${a}-${b}`, directional: true, status: 'up',
+      source: { device: a, interface: 'to-' + b, metrics: { te, igp, delay } },
+      target: { device: b, interface: 'to-' + a, metrics: { te, igp, delay } }, ...extra
+    });
+    const both = (a, b, te, igp, d1, d2, extra) => [dir(a, b, te, igp, d1, extra), dir(b, a, te, igp, d2, extra)];
+    const router = (id, x, y) => ({ id, name: id, type: 'router', status: 'up', position: { x, y } });
+
+    const data = {
+      devices: [
+        router('R4', 0, 0), router('R3', 300, 85), router('R2', -55, 300), router('R1', 255, 330),
+        router('P5', 520, 40), router('P6', 760, 40), router('P7', 760, 300), router('P8', 700, 190)
+      ],
+      links: [
+        ...both('R4', 'R3', 30, 10, 180, 190),
+        ...both('R4', 'R1', 20, 10, 250, 260),
+        ...both('R2', 'R3', 50, 10, 300, 310),
+        ...both('R2', 'R1', 100, 10, 120, 125),
+        { id: 'P5-P6', status: 'up', label: 'LAG-1',
+          source: { device: 'P5', interface: 'ae1', metrics: { te: 40, igp: 20, delay: 400 } },
+          target: { device: 'P6', interface: 'ae1', metrics: { te: 40, igp: 20, delay: 410 } } },
+        { id: 'P6-P7', status: 'up',
+          source: { device: 'P6', interface: 'xe-0/0/1', metrics: { te: 60, igp: 20, delay: 500 } },
+          target: { device: 'P7', interface: 'xe-0/0/1', metrics: { te: 60, igp: 20, delay: 500 } } },
+        { id: 'P8-P7', status: 'up',
+          source: { device: 'P8', interface: 'xe-0/0/2', metrics: { te: 70, igp: 30, delay: 90 } },
+          target: { device: 'P7', interface: 'xe-0/0/3', metrics: { te: 70, igp: 30, delay: 90 } } },
+        { id: 'R3-P5', status: 'up',
+          source: { device: 'R3', interface: 'xe-1/0/0', metrics: { te: 25, igp: 10, delay: 700 } },
+          target: { device: 'P5', interface: 'xe-1/0/0', metrics: { te: 25, igp: 10, delay: 700 } } }
+      ],
+      groups: [
+        { id: 'area2', name: 'Area 2', devices: ['P5', 'P6', 'P7', 'P8'], color: 'rgba(47, 111, 222, 0.08)', highlighted: true }
+      ]
+    };
+
+    const ANNOTATIONS = [
+      { id: 's1', on: { link: 'R4-R1', at: 0.5 }, text: 'S1', color: '#7c3aed' },
+      { id: 'wp1', on: { link: 'R2-R3', at: 0.5 }, text: 'WP1', icon: 'pin' }
+    ];
+
+    const topo = new NetMap({
+      container: '#topology', layout: 'manual', controlsPosition: 'top-right', defaultMetric: 'te',
+      metrics: { te: { label: 'TE' }, igp: { label: 'IGP' }, delay: { label: 'Delay' } }
+    });
+    topo.load(data);
+    topo.fitToView({ animate: false });
+
+    function showPlacements() {
+      const ul = document.getElementById('placements');
+      ul.innerHTML = '';
+      if (topo.model.links.size > 100) return;
+      for (const link of topo.model.links.values()) {
+        const p = topo.getMetricLabelPlacement(link.id);
+        if (!p) continue;
+        const li = document.createElement('li');
+        li.textContent = `${link.id}: ${p.placement}`;
+        li.className = !p.free ? 'crowded' : p.placement !== 'middle' ? 'moved' : '';
+        ul.append(li);
+      }
+    }
+    for (const e of ['view:zoom', 'device:dragend', 'group:dragend']) topo.on(e, showPlacements);
+
+    document.getElementById('metric').addEventListener('change', (e) => {
+      topo.setActiveMetric(e.target.value || null);
+      showPlacements();
+    });
+    document.getElementById('btn-interfaces').addEventListener('click', (e) => {
+      const always = topo.getInterfaceLabels() !== 'always';
+      topo.setInterfaceLabels(always ? 'always' : 'hover');
+      e.currentTarget.setAttribute('aria-pressed', String(always));
+      showPlacements();
+    });
+    document.getElementById('btn-annotations').addEventListener('click', (e) => {
+      const on = !topo.getAnnotations().length;
+      topo.setAnnotations(on ? ANNOTATIONS : []);
+      e.currentTarget.setAttribute('aria-pressed', String(on));
+    });
+    document.getElementById('btn-theme').addEventListener('click', (e) => {
+      const dark = e.currentTarget.textContent === 'Dark theme';
+      topo.setTheme(dark ? 'dark' : 'light');
+      e.currentTarget.textContent = dark ? 'Light theme' : 'Dark theme';
+    });
+    document.getElementById('btn-fit').addEventListener('click', () => topo.fitToView());
+
+    /**
+     * A grid of `cols` x `rows` routers with right, down and both diagonal links
+     * (the diagonals cross at every cell center): about 3100 links for 30 x 34.
+     */
+    function stressData(cols = 30, rows = 34) {
+      const devices = [], links = [];
+      const id = (i, j) => `N${i}-${j}`;
+      for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) devices.push(router(id(i, j), i * 120, j * 110));
+      const add = (a, b, n) => links.push({
+        id: `${a}~${b}`, status: 'up',
+        source: { device: a, interface: 'e0', metrics: { te: 10 + n % 90, igp: 10, delay: 100 + n % 900 } },
+        target: { device: b, interface: 'e1', metrics: { te: 10 + n % 90, igp: 10, delay: 100 + n % 900 } }
+      });
+      let n = 0;
+      for (let j = 0; j < rows; j++) {
+        for (let i = 0; i < cols; i++) {
+          if (i + 1 < cols) add(id(i, j), id(i + 1, j), n++);
+          if (j + 1 < rows) add(id(i, j), id(i, j + 1), n++);
+          if (i + 1 < cols && j + 1 < rows) {
+            if ((i + j) % 2 === 0) add(id(i, j), id(i + 1, j + 1), n++);
+            else add(id(i + 1, j), id(i, j + 1), n++);
+          }
+          if (i + 1 < cols && j + 1 < rows && (i * 7 + j) % 5 === 0) add(id(i, j + 1), id(i + 1, j), n++);
+        }
+      }
+      return { devices, links };
+    }
+
+    /** Median time (ms) of `fn` over `runs` runs. */
+    function time(fn, runs = 3) {
+      const t = [];
+      for (let r = 0; r < runs; r++) { const s = performance.now(); fn(); t.push(performance.now() - s); }
+      t.sort((a, b) => a - b);
+      return Math.round(t[Math.floor(runs / 2)] * 10) / 10;
+    }
+
+    /** Loads the stress grid and measures a full render and a metric switch, metric shown. */
+    function stress() {
+      const big = stressData();
+      topo.load(big);
+      topo.setActiveMetric('te');
+      document.getElementById('metric').value = 'te';
+      topo.fitToView({ animate: false });
+      const stats = {
+        links: big.links.length,
+        devices: big.devices.length,
+        render: time(() => topo.view.render()),
+        setActiveMetric: time(() => { topo.setActiveMetric('igp'); topo.setActiveMetric('te'); }) / 2
+      };
+      if (topo.view.linkRenderer.placeMetrics) stats.placeMetrics = time(() => topo.view.linkRenderer.placeMetrics());
+      const ul = document.getElementById('stats');
+      ul.innerHTML = '';
+      for (const [k, v] of Object.entries(stats)) {
+        const li = document.createElement('li');
+        li.textContent = `${k}: ${v}${typeof v === 'number' && k !== 'links' && k !== 'devices' ? ' ms' : ''}`;
+        ul.append(li);
+      }
+      showPlacements();
+      window.stressStats = stats;
+      return stats;
+    }
+    document.getElementById('btn-stress').addEventListener('click', stress);
+
+    showPlacements();
+
+    // For the browser test (test/browser/metric-labels.sh).
+    window.NetMap = NetMap;
+    window.topo = topo;
+    window.exampleData = data;
+    window.stressData = stressData;
+    window.stress = stress;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

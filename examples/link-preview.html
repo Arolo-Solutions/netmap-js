@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Link preview</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .controls button[aria-pressed="true"] { background: #2f6fde; border-color: #2f6fde; color: #fff; }
+    .main { display: flex; height: calc(100vh - 51px); }
+    #topology { flex: 1; position: relative; }
+    #topology.link-mode { cursor: crosshair; }
+    .sidebar {
+      width: 300px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    #hint { color: #2f6fde; font-weight: 600; }
+    #preview { font-family: ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #log { list-style: none; font-family: ui-monospace, monospace; }
+    #log li { padding: 4px 0; border-bottom: 1px solid #eee; }
+    #log .ev { font-weight: 600; }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Link preview</h1>
+    <div class="controls">
+      <button id="btn-link" type="button" aria-pressed="false">Link mode</button>
+      <button id="btn-theme" type="button">Toggle theme</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p>Turn <b>Link mode</b> on (dragging is turned off), click a first device, move the
+          pointer: a dashed line follows it and snaps, solid, on the device under the pointer.
+          Click a second device to add the link. The source device itself and the
+          <b>mgmt</b> network are refused (red line, no link). <b>Esc</b> or a click on the
+          empty canvas cancels the link being drawn; leaving the map hides the line.</p>
+        <p id="hint"></p>
+      </section>
+      <section>
+        <h2>getLinkPreview()</h2>
+        <div id="preview"></div>
+      </section>
+      <section>
+        <h2>Events</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    const data = {
+      devices: [
+        { id: 'r1', name: 'Router-1', type: 'router', status: 'up', position: { x: 0, y: 0 } },
+        { id: 'r2', name: 'Router-2', type: 'router', status: 'up', position: { x: 300, y: 0 } },
+        { id: 'sw1', name: 'Switch-1', type: 'switch', status: 'up', position: { x: 150, y: 200 } },
+        { id: 's1', name: 'Server-1', type: 'server', status: 'up', position: { x: 0, y: 380 } },
+        { id: 'mgmt', name: 'mgmt', type: 'cloud', status: 'up', position: { x: 300, y: 380 } }
+      ],
+      links: [
+        { id: 'l1', source: { device: 'r1', interface: 'eth1' }, target: { device: 'r2', interface: 'eth1' }, status: 'up' },
+        { id: 'l2', source: { device: 'r1', interface: 'eth2' }, target: { device: 'sw1', interface: 'Et1' }, status: 'up' }
+      ]
+    };
+
+    const topology = document.getElementById('topology');
+    const topo = new NetMap({ container: topology, layout: 'manual', controlsPosition: 'top-right' });
+    topo.load(data);
+    topo.fitToView();
+
+    // The page's own rules: which targets it refuses.
+    const REFUSED = new Set(['mgmt']);
+    const refused = (id) => REFUSED.has(id);
+
+    let linkMode = false;
+    let theme = 'light';
+    let seq = 0;
+    const log = [];
+
+    function record(type, text) {
+      log.push({ type, text });
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="ev">${type}</span> ${text}`;
+      document.getElementById('log').prepend(li);
+    }
+
+    function show() {
+      const p = topo.getLinkPreview();
+      if (p && p.point) p.point = { x: Math.round(p.point.x), y: Math.round(p.point.y) };
+      document.getElementById('preview').textContent = JSON.stringify(p);
+    }
+
+    function hint() {
+      const p = topo.getLinkPreview();
+      document.getElementById('hint').textContent = !linkMode ? ''
+        : p ? `From ${p.from}: click the device at the other end. Esc to cancel.`
+        : 'Click the first device of the new link.';
+    }
+
+    function setLinkMode(on) {
+      linkMode = on;
+      topo.stopLinkPreview();
+      topo.setDraggable(!on);
+      topology.classList.toggle('link-mode', on);
+      document.getElementById('btn-link').setAttribute('aria-pressed', String(on));
+      hint();
+      show();
+    }
+
+    function cancel() {
+      if (!topo.getLinkPreview()) return;
+      topo.stopLinkPreview();
+      record('cancel', 'link not drawn');
+      hint();
+      show();
+    }
+
+    topo.on('device:click', ({ device }) => {
+      if (!linkMode) return;
+      const p = topo.getLinkPreview();
+      if (!p) {
+        if (refused(device.id)) { record('refused', `${device.id} cannot be linked`); return; }
+        topo.startLinkPreview(device.id);
+        record('start', `from ${device.id}`);
+      } else if (device.id === p.from || refused(device.id)) {
+        record('refused', `${p.from} to ${device.id}`);
+        return;
+      } else {
+        const id = `new${++seq}`;
+        topo.addLink({ id, source: { device: p.from }, target: { device: device.id } });
+        topo.stopLinkPreview();
+        record('data:add', `link ${id} ${p.from} to ${device.id}`);
+      }
+      hint();
+      show();
+    });
+    topo.on('canvas:click', cancel);
+
+    // Follow the pointer: snap on the device under it, else the graph point.
+    topology.addEventListener('mousemove', (e) => {
+      const p = topo.getLinkPreview();
+      if (!p) return;
+      const el = e.target.closest && e.target.closest('.netmap-device');
+      if (el) {
+        const id = el.dataset.id;
+        topo.updateLinkPreview(id, { valid: !refused(id) });
+      } else {
+        topo.updateLinkPreview(topo.screenToGraph({ x: e.clientX, y: e.clientY }));
+      }
+      show();
+    });
+    topology.addEventListener('mouseleave', () => { topo.updateLinkPreview(null); show(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') cancel(); });
+
+    document.getElementById('btn-link').addEventListener('click', () => setLinkMode(!linkMode));
+    document.getElementById('btn-theme').addEventListener('click', () => {
+      theme = theme === 'light' ? 'dark' : 'light';
+      topo.setTheme(theme);
+    });
+
+    show();
+
+    // For the browser test (test/browser/link-preview.sh).
+    window.NetMap = NetMap;
+    window.topo = topo;
+    window.setLinkMode = setLinkMode;
+    window.previewLog = log;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Scale Test (600 Devices)</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; align-items: center; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .controls select {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+    .stats {
+      font-size: 12px;
+      color: #666;
+      display: flex;
+      gap: 16px;
+    }
+    .stats span { font-weight: 600; color: #333; }
+    #topology { width: 100%; height: calc(100vh - 49px); }
+  </style>
+  <link rel="stylesheet" href="../dist/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Scale Test</h1>
+    <div class="stats">
+      <div>Devices: <span id="device-count">0</span></div>
+      <div>Links: <span id="link-count">0</span></div>
+      <div>Layout: <span id="layout-time">-</span>ms</div>
+      <div>Render: <span id="render-time">-</span>ms</div>
+    </div>
+    <div class="controls">
+      <select id="device-select">
+        <option value="100" selected>100 devices</option>
+        <option value="200">200 devices</option>
+        <option value="400">400 devices</option>
+        <option value="600">600 devices</option>
+        <option value="800">800 devices</option>
+        <option value="1000">1000 devices</option>
+      </select>
+      <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;">
+        <input type="checkbox" id="animated-checkbox" checked> Animated
+      </label>
+      <button onclick="regenerate()">Regenerate</button>
+      <button onclick="topo.fitToView()">Fit View</button>
+      <button onclick="toggleTheme()">Toggle Theme</button>
+    </div>
+  </div>
+
+  <div id="topology"></div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script src="../dist/netmap.js"></script>
+  <script>
+    let topo = null;
+    let currentTheme = 'light';
+
+    // Generate a backbone topology with specified number of devices
+    function generateBackboneTopology(totalDevices) {
+      const devices = [];
+      const links = [];
+      const groups = [];
+
+      // Distribution of device types - adjusted for better link ratios
+      const coreCount = Math.max(6, Math.ceil(totalDevices * 0.05));         // 5% core routers (min 6)
+      const aggregationCount = Math.ceil(totalDevices * 0.10);               // 10% aggregation
+      const distributionCount = Math.ceil(totalDevices * 0.15);              // 15% distribution
+      const edgeCount = Math.ceil(totalDevices * 0.25);                      // 25% edge routers
+      const accessCount = Math.max(0, totalDevices - coreCount - aggregationCount - distributionCount - edgeCount);
+
+      const regions = ['NA-EAST', 'NA-WEST', 'EU-WEST', 'EU-EAST', 'APAC'];
+      const statuses = ['up', 'up', 'up', 'up', 'up', 'up', 'up', 'up', 'degraded', 'maintenance'];
+
+      let deviceId = 0;
+
+      // Helper to create device
+      function createDevice(prefix, type, region, tier) {
+        const id = `${prefix}-${deviceId++}`;
+        const status = statuses[Math.floor(Math.random() * statuses.length)];
+        return {
+          id,
+          name: id,
+          type,
+          status,
+          region,
+          tier
+        };
+      }
+
+      // Helper to create link
+      function createLink(srcDevice, srcIface, tgtDevice, tgtIface, capacity, failRate = 0.02) {
+        links.push({
+          id: `l-${links.length}`,
+          source: { device: srcDevice, interface: srcIface, utilization: Math.floor(Math.random() * 80) + 10 },
+          target: { device: tgtDevice, interface: tgtIface, utilization: Math.floor(Math.random() * 80) + 10 },
+          status: Math.random() > failRate ? 'up' : 'down',
+          capacity
+        });
+      }
+
+      // Create core routers - distributed across regions
+      const coreDevices = [];
+      let coresRemaining = coreCount;
+
+      regions.forEach((region, regionIdx) => {
+        const regionCores = [];
+        const coresForThisRegion = Math.ceil(coresRemaining / (regions.length - regionIdx));
+        coresRemaining -= coresForThisRegion;
+
+        for (let i = 0; i < coresForThisRegion; i++) {
+          const device = createDevice(`CORE-${region}`, 'router', region, 'core');
+          device.vendor = 'Cisco';
+          device.model = 'NCS-5500';
+          devices.push(device);
+          regionCores.push(device);
+          coreDevices.push(device);
+        }
+
+        // Full mesh within region
+        for (let i = 0; i < regionCores.length; i++) {
+          for (let j = i + 1; j < regionCores.length; j++) {
+            createLink(regionCores[i].id, `HundredGigE0/0/${j}`, regionCores[j].id, `HundredGigE0/0/${i}`, 100000, 0.01);
+          }
+        }
+      });
+
+      // Connect core routers between regions (ring + cross-connects)
+      for (let i = 0; i < regions.length; i++) {
+        const nextRegion = (i + 1) % regions.length;
+        const regionCores = coreDevices.filter(d => d.region === regions[i]);
+        const nextRegionCores = coreDevices.filter(d => d.region === regions[nextRegion]);
+
+        if (regionCores.length > 0 && nextRegionCores.length > 0) {
+          // Primary inter-region link
+          createLink(regionCores[0].id, `HundredGigE0/1/0`, nextRegionCores[0].id, `HundredGigE0/1/1`, 100000, 0.01);
+          // Backup inter-region link (if we have 2+ cores)
+          if (regionCores.length > 1 && nextRegionCores.length > 1) {
+            createLink(regionCores[1].id, `HundredGigE0/1/0`, nextRegionCores[1].id, `HundredGigE0/1/1`, 100000, 0.01);
+          }
+        }
+      }
+
+      // Create aggregation routers - dual-homed to cores
+      const aggDevices = [];
+      let aggsRemaining = aggregationCount;
+
+      regions.forEach((region, regionIdx) => {
+        const regionCores = coreDevices.filter(d => d.region === region);
+        const regionAggs = [];
+        const aggsForThisRegion = Math.ceil(aggsRemaining / (regions.length - regionIdx));
+        aggsRemaining -= aggsForThisRegion;
+
+        for (let i = 0; i < aggsForThisRegion; i++) {
+          const device = createDevice(`AGG-${region}`, 'router', region, 'aggregation');
+          device.vendor = 'Cisco';
+          device.model = 'ASR-9000';
+          devices.push(device);
+          aggDevices.push(device);
+          regionAggs.push(device);
+
+          // Dual-home to all cores in the region (or nearby regions if none local)
+          const coresToConnect = regionCores.length > 0 ? regionCores : coreDevices.slice(0, 2);
+          coresToConnect.forEach((core, coreIdx) => {
+            createLink(device.id, `TenGigE0/0/${coreIdx}`, core.id, `TenGigE0/2/${aggDevices.length}`, 10000, 0.02);
+          });
+        }
+
+        // Connect aggregation routers to each other (pairs)
+        for (let i = 0; i < regionAggs.length; i += 2) {
+          if (i + 1 < regionAggs.length) {
+            createLink(regionAggs[i].id, `TenGigE0/1/0`, regionAggs[i + 1].id, `TenGigE0/1/0`, 10000, 0.02);
+          }
+        }
+      });
+
+      // Create distribution routers - dual-homed to aggregation
+      const distDevices = [];
+      let distsRemaining = distributionCount;
+
+      regions.forEach((region, regionIdx) => {
+        const regionAggs = aggDevices.filter(d => d.region === region);
+        const regionDists = [];
+        const distsForThisRegion = Math.ceil(distsRemaining / (regions.length - regionIdx));
+        distsRemaining -= distsForThisRegion;
+
+        for (let i = 0; i < distsForThisRegion; i++) {
+          const device = createDevice(`DIST-${region}`, 'router', region, 'distribution');
+          device.vendor = 'Juniper';
+          device.model = 'MX480';
+          devices.push(device);
+          distDevices.push(device);
+          regionDists.push(device);
+
+          // Dual-home to 2 aggregation routers
+          const aggsToConnect = regionAggs.length > 0 ? regionAggs : aggDevices.slice(0, 2);
+          if (aggsToConnect.length > 0) {
+            const agg1 = aggsToConnect[i % aggsToConnect.length];
+            const agg2 = aggsToConnect[(i + 1) % aggsToConnect.length];
+            createLink(device.id, `ge-0/0/0`, agg1.id, `TenGigE0/1/${distDevices.length}`, 10000, 0.03);
+            if (agg1.id !== agg2.id) {
+              createLink(device.id, `ge-0/0/1`, agg2.id, `TenGigE0/1/${distDevices.length + 100}`, 10000, 0.03);
+            }
+          }
+        }
+
+        // Ring topology between distribution routers
+        for (let i = 0; i < regionDists.length; i++) {
+          const next = (i + 1) % regionDists.length;
+          if (regionDists.length > 2 || i < regionDists.length - 1) {
+            createLink(regionDists[i].id, `ge-0/1/0`, regionDists[next].id, `ge-0/1/1`, 10000, 0.03);
+          }
+        }
+      });
+
+      // Create edge routers - dual-homed to distribution
+      const edgeDevices = [];
+      let edgesRemaining = edgeCount;
+
+      regions.forEach((region, regionIdx) => {
+        const regionDists = distDevices.filter(d => d.region === region);
+        const edgesForThisRegion = Math.ceil(edgesRemaining / (regions.length - regionIdx));
+        edgesRemaining -= edgesForThisRegion;
+
+        for (let i = 0; i < edgesForThisRegion; i++) {
+          const device = createDevice(`EDGE-${region}`, 'router', region, 'edge');
+          device.vendor = 'Cisco';
+          device.model = 'ASR-1000';
+          devices.push(device);
+          edgeDevices.push(device);
+
+          // Dual-home to 2 distribution routers
+          const distsToConnect = regionDists.length > 0 ? regionDists : distDevices.slice(0, 2);
+          if (distsToConnect.length > 0) {
+            const dist1 = distsToConnect[i % distsToConnect.length];
+            const dist2 = distsToConnect[(i + 1) % distsToConnect.length];
+            createLink(device.id, `Gi0/0/0`, dist1.id, `ge-0/2/${edgeDevices.length}`, 1000, 0.05);
+            if (dist1.id !== dist2.id) {
+              createLink(device.id, `Gi0/0/1`, dist2.id, `ge-0/2/${edgeDevices.length + 100}`, 1000, 0.05);
+            }
+          }
+        }
+      });
+
+      // Create access switches - dual-homed to edge routers
+      const accessDevices = [];
+      let accessRemaining = accessCount;
+
+      regions.forEach((region, regionIdx) => {
+        const regionEdges = edgeDevices.filter(d => d.region === region);
+        const accessForThisRegion = Math.ceil(accessRemaining / (regions.length - regionIdx));
+        accessRemaining -= accessForThisRegion;
+
+        for (let i = 0; i < accessForThisRegion; i++) {
+          const device = createDevice(`ACC-${region}`, 'switch', region, 'access');
+          device.vendor = 'Arista';
+          device.model = '7050X';
+          devices.push(device);
+          accessDevices.push(device);
+
+          // Dual-home to 2 edge routers
+          const edgesToConnect = regionEdges.length > 0 ? regionEdges : edgeDevices.slice(0, 2);
+          if (edgesToConnect.length > 0) {
+            const edge1 = edgesToConnect[i % edgesToConnect.length];
+            const edge2 = edgesToConnect[(i + 1) % edgesToConnect.length];
+            createLink(device.id, `Et1`, edge1.id, `Gi0/1/${accessDevices.length}`, 1000, 0.08);
+            if (edge1.id !== edge2.id) {
+              createLink(device.id, `Et2`, edge2.id, `Gi0/1/${accessDevices.length + 100}`, 1000, 0.08);
+            }
+          }
+        }
+      });
+
+      // Create groups for each region and tier
+      regions.forEach((region, idx) => {
+        const colors = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6'];
+        groups.push({
+          id: `group-${region}`,
+          name: region,
+          devices: devices.filter(d => d.region === region).map(d => d.id),
+          highlighted: true,
+          color: colors[idx % colors.length],
+          collapsible: true
+        });
+      });
+
+      return {
+        metadata: {
+          name: `Backbone Network (${totalDevices} devices)`,
+          generated: new Date().toISOString()
+        },
+        devices,
+        links,
+        groups
+      };
+    }
+
+    function initTopology(deviceCount) {
+      const startGen = performance.now();
+      const data = generateBackboneTopology(deviceCount);
+      const genTime = performance.now() - startGen;
+      console.log(`Generated topology in ${genTime.toFixed(1)}ms`);
+
+      // Update stats
+      document.getElementById('device-count').textContent = data.devices.length;
+      document.getElementById('link-count').textContent = data.links.length;
+      document.getElementById('layout-time').textContent = '-';
+      document.getElementById('render-time').textContent = '-';
+
+      // Destroy existing instance
+      if (topo) {
+        topo.destroy();
+      }
+
+      // Get animated option from checkbox
+      const animated = document.getElementById('animated-checkbox').checked;
+
+      // Create new instance
+      const startRender = performance.now();
+
+      topo = new NetMap.NetMap({
+        container: '#topology',
+        theme: currentTheme,
+        layout: 'force',
+        zoom: 0.5,
+        curveFactor: 0,
+        controls: true,
+        controlsPosition: 'top-left',
+        animated: animated,
+        contextMenu: {
+          device: [
+            { type: 'title', label: 'Device Actions' },
+            { id: 'details', label: 'View Details' },
+            { id: 'ping', label: 'Ping Device' },
+            { type: 'divider' },
+            { id: 'isolate', label: 'Isolate View' }
+          ],
+          link: [
+            { type: 'title', label: 'Link Actions' },
+            { id: 'details', label: 'Link Details' },
+            { id: 'utilization', label: 'Show Utilization' }
+          ]
+        }
+      });
+
+      // Measure layout time when layout completes
+      topo.on('layout:end', () => {
+        const layoutTime = performance.now() - startRender;
+        document.getElementById('layout-time').textContent = layoutTime.toFixed(0);
+        console.log(`Layout completed in ${layoutTime.toFixed(1)}ms`);
+      });
+
+      topo.load(data);
+
+      // Measure initial render time
+      requestAnimationFrame(() => {
+        const renderTime = performance.now() - startRender;
+        document.getElementById('render-time').textContent = renderTime.toFixed(0);
+      });
+
+      // Event handlers
+      topo.on('device:click', ({ device }) => {
+        console.log('Clicked:', device.name, device);
+      });
+
+      topo.on('group:click', ({ group }) => {
+        topo.toggleGroupCollapse(group.id);
+      });
+
+      topo.on('device:contextmenu:details', ({ device }) => {
+        alert(`Device: ${device.name}\nType: ${device.type}\nRegion: ${device.region}\nTier: ${device.tier}\nStatus: ${device.status}`);
+      });
+
+      topo.on('link:contextmenu:details', ({ link }) => {
+        alert(`Link: ${link.id}\nFrom: ${link.source.device}\nTo: ${link.target.device}\nStatus: ${link.status}`);
+      });
+    }
+
+    function regenerate() {
+      const count = parseInt(document.getElementById('device-select').value);
+      initTopology(count);
+    }
+
+    function toggleTheme() {
+      currentTheme = currentTheme === 'light' ? 'dark' : 'light';
+      topo.setTheme(currentTheme);
+    }
+
+    // Initialize with default count
+    document.getElementById('device-select').addEventListener('change', regenerate);
+    initTopology(100);
+  </script>
+</body>
+</html>

@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Annotations</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .controls button[aria-pressed="true"] { background: #2f6fde; border-color: #2f6fde; color: #fff; }
+    .main { display: flex; height: calc(100vh - 49px); }
+    #topology { flex: 1; position: relative; }
+    .sidebar {
+      width: 320px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    #placements { list-style: none; font-family: ui-monospace, monospace; }
+    #placements li { padding: 3px 0; border-bottom: 1px solid #eee; }
+    #placements .crowded { color: #d93025; }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Annotations</h1>
+    <div class="controls">
+      <button id="btn-annotations" type="button" aria-pressed="true">Annotations</button>
+      <button id="btn-explicit" type="button" aria-pressed="false">Explicit path, S2 failed</button>
+      <button id="btn-metric" type="button" aria-pressed="true">TE metric</button>
+      <button id="btn-offset" type="button" aria-pressed="false">Force DST offset</button>
+      <button id="btn-collapse" type="button">Collapse Area 1</button>
+      <button id="btn-add" type="button">Add PE10</button>
+      <button id="btn-theme" type="button">Dark theme</button>
+      <button id="btn-fit" type="button">Fit View</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p><code>setAnnotations()</code> draws badges on devices (<code>{device}</code>) and
+          along links (<code>{link, at}</code>), in the zoomed map: they scale with the map when
+          zoomed out (down to a readable minimum), keep their size on screen when zoomed in,
+          follow zoom, pan, drags and re-renders, and never take the pointer (drag a device
+          through them).</p>
+        <p>NetMap places each badge on the first free position around its device or along its
+          link, clear of device, group and metric labels and of the other badges, and places
+          them again on each zoom step, drag and re-render (toggle the TE metric to see S3 move).
+          <code>offset</code> forces a position. A badge on PE10 shows once PE10 is added.</p>
+      </section>
+      <section>
+        <h2>Placements</h2>
+        <ul id="placements"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    const link = (id, a, b, m, extra = {}) => ({
+      id, source: { device: a, interface: 'eth-' + b, metrics: { te: m } },
+      target: { device: b, interface: 'eth-' + a, metrics: { te: m } }, status: 'up', ...extra
+    });
+    const data = {
+      devices: [
+        { id: 'PE1', name: 'PE1', type: 'router', status: 'up', position: { x: 0, y: 150 } },
+        { id: 'P1', name: 'P1', type: 'router', status: 'up', position: { x: 170, y: 40 } },
+        { id: 'P2', name: 'P2', type: 'router', status: 'up', position: { x: 170, y: 260 } },
+        { id: 'P3', name: 'P3', type: 'router', status: 'up', position: { x: 360, y: 40 } },
+        { id: 'P4', name: 'P4', type: 'router', status: 'up', position: { x: 360, y: 260 } },
+        { id: 'PE9', name: 'PE9', type: 'router', status: 'up', position: { x: 540, y: 150 } }
+      ],
+      links: [
+        link('PE1-P1', 'PE1', 'P1', 10),
+        link('PE1-P2', 'PE1', 'P2', 10),
+        link('P1-P3', 'P1', 'P3', 20),
+        link('P2-P4', 'P2', 'P4', 20),
+        link('P1-P2', 'P1', 'P2', 15),
+        link('P3-P4a', 'P3', 'P4', 5),
+        link('P3-P4b', 'P3', 'P4', 7),
+        link('P3-PE9', 'P3', 'PE9', 10),
+        link('P4-PE9', 'P4', 'PE9', 10)
+      ],
+      paths: [
+        { id: 'sel', name: 'Selected path', links: ['PE1-P1', 'P1-P3', 'P3-P4a', 'P4-PE9'], color: '#7c3aed' }
+      ],
+      groups: [
+        { id: 'area1', name: 'Area 1', devices: ['PE1', 'P1', 'P2'], color: 'rgba(47, 111, 222, 0.08)', icon: 'cloud', collapsible: true, highlighted: true }
+      ]
+    };
+
+    const SEG = ['#7c3aed', '#0d9488', '#d97706'];
+    const GREEN = { color: '#dcfce7', textColor: '#166534' };
+    function annotations(state) {
+      const list = [
+        { id: 'src', on: { device: 'PE1' }, text: state.explicit ? 'HEAD' : 'SRC', ...GREEN },
+        { id: 'dst', on: { device: 'PE9' }, text: 'DST', ...GREEN, offset: state.offset ? { x: 0, y: 40 } : undefined },
+        { id: 's1', on: { device: 'P3' }, text: 'S1', color: SEG[0] },
+        { id: 's2', on: { link: 'P3-P4a', at: 0.5 }, text: 'S2', color: SEG[1] },
+        { id: 's3', on: { device: 'PE9' }, text: 'S3', color: SEG[2] },
+        { id: 'wp1', on: { device: 'P1' }, text: 'WP1', icon: 'pin' },
+        { id: 'wp2', on: { link: 'P2-P4', at: 0.3 }, text: 'WP2' },
+        { id: 'pe10', on: { device: 'PE10' }, text: 'NEW' }
+      ];
+      if (state.explicit) list.push({ id: 'fail', on: { device: 'P4' }, text: 'S2', icon: 'cross', color: '#e11d48' });
+      return list;
+    }
+
+    const state = { on: true, explicit: false, offset: false };
+    const topo = new NetMap({ container: '#topology', layout: 'manual', controlsPosition: 'top-right', defaultMetric: 'te' });
+    topo.load(data);
+    topo.highlightPath('sel', { color: '#7c3aed' });
+    topo.setAnnotations(annotations(state));
+    topo.fitToView();
+
+    function showPlacements() {
+      const ul = document.getElementById('placements');
+      ul.innerHTML = '';
+      for (const a of topo.getAnnotations()) {
+        const p = topo.getAnnotationPlacement(a.id);
+        const li = document.createElement('li');
+        const on = a.on.device ? a.on.device : `${a.on.link} @${a.on.at}`;
+        li.textContent = p ? `${a.text} on ${on}: ${p.placement}` : `${a.text} on ${on}: not drawn`;
+        if (p && !p.free) li.className = 'crowded';
+        ul.append(li);
+      }
+    }
+    for (const e of ['view:zoom', 'device:dragend', 'group:dragend']) topo.on(e, showPlacements);
+
+    function apply() {
+      if (state.on) topo.setAnnotations(annotations(state)); else topo.clearAnnotations();
+      showPlacements();
+    }
+    function toggle(id, key) {
+      document.getElementById(id).addEventListener('click', (e) => {
+        state[key] = !state[key];
+        e.currentTarget.setAttribute('aria-pressed', String(state[key]));
+        apply();
+      });
+    }
+    toggle('btn-annotations', 'on');
+    toggle('btn-explicit', 'explicit');
+    toggle('btn-offset', 'offset');
+    document.getElementById('btn-metric').addEventListener('click', (e) => {
+      const on = topo.getActiveMetric() !== 'te';
+      topo.setActiveMetric(on ? 'te' : null);
+      e.currentTarget.setAttribute('aria-pressed', String(on));
+      showPlacements();
+    });
+    document.getElementById('btn-collapse').addEventListener('click', (e) => {
+      topo.toggleGroupCollapse('area1');
+      e.currentTarget.textContent = topo.isGroupCollapsed('area1') ? 'Expand Area 1' : 'Collapse Area 1';
+      showPlacements();
+    });
+    document.getElementById('btn-add').addEventListener('click', () => {
+      if (topo.getPositions().PE10) return;
+      topo.addDevice({ id: 'PE10', name: 'PE10', type: 'router', status: 'up', position: { x: 540, y: 330 } });
+      topo.addLink(link('P4-PE10', 'P4', 'PE10', 10));
+      showPlacements();
+    });
+    document.getElementById('btn-theme').addEventListener('click', (e) => {
+      const dark = e.currentTarget.textContent === 'Dark theme';
+      topo.setTheme(dark ? 'dark' : 'light');
+      e.currentTarget.textContent = dark ? 'Light theme' : 'Dark theme';
+    });
+    document.getElementById('btn-fit').addEventListener('click', () => topo.fitToView());
+
+    showPlacements();
+
+    // For the browser test (test/browser/annotations.sh).
+    window.NetMap = NetMap;
+    window.topo = topo;
+    window.annotationState = state;
+    window.annotationList = annotations;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

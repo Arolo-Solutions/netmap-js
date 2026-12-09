@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Hit test and positions</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .controls button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .controls button:hover { background: #f0f0f0; }
+    .main { display: flex; height: calc(100vh - 51px); }
+    .palette {
+      width: 140px;
+      background: #fff;
+      border-right: 1px solid #ddd;
+      padding: 16px 12px;
+      font-size: 12px;
+    }
+    .palette h2, .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .palette-item {
+      padding: 8px 10px;
+      margin-bottom: 6px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fafafa;
+      cursor: grab;
+    }
+    #topology { flex: 1; position: relative; }
+    #topology.is-drop { outline: 2px dashed #2f6fde; outline-offset: -4px; }
+    .sidebar {
+      width: 300px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    #hit { font-family: ui-monospace, monospace; font-weight: 600; color: #2f6fde; }
+    #positions { font-family: ui-monospace, monospace; white-space: pre; }
+    #log { list-style: none; font-family: ui-monospace, monospace; }
+    #log li { padding: 4px 0; border-bottom: 1px solid #eee; }
+    #log .ev { font-weight: 600; }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Hit test and positions</h1>
+    <div class="controls">
+      <button id="btn-collapse" type="button">Collapse / expand DC</button>
+      <button id="btn-theme" type="button">Toggle theme</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="palette">
+      <h2>Palette</h2>
+      <div class="palette-item" draggable="true" data-type="router">Router</div>
+      <div class="palette-item" draggable="true" data-type="switch">Switch</div>
+    </div>
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p>Move the pointer over the map: <code>hitTest()</code> names the device, collapsed
+          group or link under it, and the page selects it. Drop a palette item on a device to
+          link a new device to it, on a link to insert it, or on the empty canvas to add it
+          there. Drag devices: the positions below come from <code>getPositions()</code>.</p>
+      </section>
+      <section>
+        <h2>hitTest(pointer)</h2>
+        <div id="hit">null</div>
+      </section>
+      <section>
+        <h2>getPositions()</h2>
+        <div id="positions"></div>
+      </section>
+      <section>
+        <h2>Events</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    // l1 and l2 are parallel links (drawn curved); dc is a collapsible group.
+    const data = {
+      devices: [
+        { id: 'r1', name: 'Router-1', type: 'router', status: 'up', position: { x: 0, y: 0 } },
+        { id: 'r2', name: 'Router-2', type: 'router', status: 'up', position: { x: 300, y: 0 } },
+        { id: 'sw1', name: 'Switch-1', type: 'switch', status: 'up', position: { x: 150, y: 200 } },
+        { id: 's1', name: 'Server-1', type: 'server', status: 'up', position: { x: 50, y: 380 } },
+        { id: 's2', name: 'Server-2', type: 'server', status: 'up', position: { x: 250, y: 380 } }
+      ],
+      links: [
+        { id: 'l1', source: { device: 'r1', interface: 'eth1' }, target: { device: 'r2', interface: 'eth1' }, status: 'up' },
+        { id: 'l2', source: { device: 'r1', interface: 'eth2' }, target: { device: 'r2', interface: 'eth2' }, status: 'up' },
+        { id: 'l3', source: { device: 'r2', interface: 'eth3' }, target: { device: 'sw1', interface: 'Et1' }, status: 'up' },
+        { id: 'l4', source: { device: 'sw1', interface: 'Et2' }, target: { device: 's1', interface: 'eth0' }, status: 'up' },
+        { id: 'l5', source: { device: 'sw1', interface: 'Et3' }, target: { device: 's2', interface: 'eth0' }, status: 'up' }
+      ],
+      groups: [
+        { id: 'dc', name: 'DC', devices: ['s1', 's2'], icon: 'server', collapsible: true }
+      ]
+    };
+
+    const topology = document.getElementById('topology');
+    const topo = new NetMap({ container: topology, layout: 'manual', controlsPosition: 'top-right' });
+    topo.load(data);
+    topo.fitToView();
+
+    let theme = 'light';
+    let seq = 0;
+    let hovered = null;
+    const log = [];
+
+    function record(type, text) {
+      log.push({ type, text });
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="ev">${type}</span> ${text}`;
+      document.getElementById('log').prepend(li);
+    }
+
+    function showPositions() {
+      const pos = topo.getPositions();
+      document.getElementById('positions').textContent = Object.entries(pos)
+        .map(([id, p]) => `${id.padEnd(5)} ${Math.round(p.x)}, ${Math.round(p.y)}`).join('\n');
+    }
+
+    // The page's own use of the hit: select what is under the pointer.
+    function showHit(hit) {
+      const key = hit ? `${hit.type}:${hit.id}` : null;
+      if (key === hovered) return;
+      hovered = key;
+      document.getElementById('hit').textContent = JSON.stringify(hit);
+      if (hit?.type === 'device') topo.select({ devices: [hit.id] });
+      else if (hit?.type === 'link') topo.select({ links: [hit.id] });
+      else topo.clearSelection();
+    }
+
+    topology.addEventListener('mousemove', (e) => showHit(topo.hitTest({ x: e.clientX, y: e.clientY })));
+    topology.addEventListener('mouseleave', () => showHit(null));
+
+    // Drop from the palette: what is under the drop point decides what happens.
+    topology.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      topology.classList.add('is-drop');
+      showHit(topo.hitTest({ x: e.clientX, y: e.clientY }));
+    });
+    topology.addEventListener('dragleave', () => topology.classList.remove('is-drop'));
+    topology.addEventListener('drop', (e) => {
+      e.preventDefault();
+      topology.classList.remove('is-drop');
+      const type = e.dataTransfer.getData('text/plain') || 'router';
+      drop(type, { x: e.clientX, y: e.clientY });
+    });
+    document.querySelectorAll('.palette-item').forEach((el) => {
+      el.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', el.dataset.type));
+    });
+
+    function drop(type, screen) {
+      const hit = topo.hitTest(screen);
+      const id = `n${++seq}`;
+      const name = `${type[0].toUpperCase()}${type.slice(1)}-${seq}`;
+      if (hit?.type === 'group') {
+        record('refused', `drop on collapsed group ${hit.id}`);
+        return hit;
+      }
+      const p = topo.screenToGraph(screen);
+      if (hit?.type === 'device') {
+        const at = topo.getPositions()[hit.id];
+        topo.addDevice({ id, name, type, position: { x: at.x + 90, y: at.y + 60 } });
+        topo.addLink({ id: `${id}-l`, source: { device: hit.id }, target: { device: id } });
+        record('drop', `${id} linked to device ${hit.id}`);
+      } else if (hit?.type === 'link') {
+        const link = topo.exportJSON().links.find(l => l.id === hit.id);
+        topo.removeLink(hit.id);
+        topo.addDevice({ id, name, type, position: p });
+        topo.addLink({ id: `${id}-a`, source: { device: link.source.device }, target: { device: id } });
+        topo.addLink({ id: `${id}-b`, source: { device: id }, target: { device: link.target.device } });
+        record('drop', `${id} inserted in link ${hit.id}`);
+      } else {
+        topo.addDevice({ id, name, type, position: p });
+        record('drop', `${id} added on the canvas`);
+      }
+      hovered = null;
+      showHit(topo.hitTest(screen));
+      showPositions();
+      return hit;
+    }
+
+    topo.on('device:dragend', ({ device, x, y }) => {
+      record('device:dragend', `${device.id} at ${Math.round(x)}, ${Math.round(y)}`);
+      showPositions();
+    });
+    topo.on('data:add', showPositions);
+
+    document.getElementById('btn-collapse').addEventListener('click', () => {
+      topo.toggleGroupCollapse('dc');
+      hovered = null;
+    });
+    document.getElementById('btn-theme').addEventListener('click', () => {
+      theme = theme === 'light' ? 'dark' : 'light';
+      topo.setTheme(theme);
+    });
+
+    showPositions();
+
+    // For the browser test (test/browser/hit-test.sh).
+    window.NetMap = NetMap;
+    window.topo = topo;
+    window.dropAt = drop;
+    window.hitLog = log;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>

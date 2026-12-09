@@ -1,0 +1,6 @@
+.venv/
+.claude/
+.idea/
+bin/
+vendor/
+.DS_Store

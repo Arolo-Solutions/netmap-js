@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetMap.js - Incremental edits</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #f5f5f5; }
+    .header {
+      padding: 12px 20px;
+      background: #fff;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; }
+    button {
+      padding: 6px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    button:hover:not(:disabled) { background: #f0f0f0; }
+    button:disabled { color: #aaa; cursor: default; }
+    button.active { background: #2f6fde; border-color: #2f6fde; color: #fff; }
+    .main { display: flex; height: calc(100vh - 49px); }
+    #topology { flex: 1; }
+    .sidebar {
+      width: 300px;
+      background: #fff;
+      border-left: 1px solid #ddd;
+      padding: 16px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+    .sidebar h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #666; }
+    .sidebar p { color: #888; margin-bottom: 12px; line-height: 1.4; }
+    .sidebar section { margin-bottom: 16px; }
+    .row { display: flex; gap: 6px; margin-bottom: 6px; }
+    .row input, .row select {
+      flex: 1;
+      min-width: 0;
+      padding: 5px 6px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+    #selection { font-family: ui-monospace, monospace; margin-bottom: 8px; }
+    #error { color: #d6453d; min-height: 1em; margin-top: 4px; }
+    #log { list-style: none; font-family: ui-monospace, monospace; }
+    #log li { padding: 4px 0; border-bottom: 1px solid #eee; }
+    #log .ev { font-weight: 600; }
+  </style>
+  <link rel="stylesheet" href="../src/styles/netmap.css">
+</head>
+<body>
+  <div class="header">
+    <h1>NetMap.js - Incremental edits</h1>
+    <div class="controls">
+      <button id="btn-fit" type="button">Fit View</button>
+      <button id="btn-reset" type="button">Reload data</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="topology"></div>
+    <div class="sidebar">
+      <section>
+        <h2>How to use</h2>
+        <p>Click the empty canvas to add a device there (<code>addDevice</code> at the
+          <code>canvas:click</code> point). Click a device or a link to select it, then rename or
+          remove it. "Link from" waits for a click on a second device and calls <code>addLink</code>.
+          Nothing is reloaded: the zoom and the other devices stay where they are.</p>
+      </section>
+      <section>
+        <h2>Add a device</h2>
+        <div class="row">
+          <select id="new-type">
+            <option value="router">router</option>
+            <option value="switch">switch</option>
+            <option value="server">server</option>
+            <option value="firewall">firewall</option>
+          </select>
+          <button id="btn-add-center" type="button">At center</button>
+        </div>
+      </section>
+      <section>
+        <h2>Selection</h2>
+        <div id="selection">none</div>
+        <div class="row">
+          <input id="rename" type="text" placeholder="New name" autocomplete="off">
+          <button id="btn-rename" type="button" disabled>Rename</button>
+        </div>
+        <div class="row">
+          <button id="btn-link" type="button" disabled>Link from</button>
+          <button id="btn-remove" type="button" disabled>Remove</button>
+        </div>
+        <div id="error"></div>
+      </section>
+      <section>
+        <h2>Data events</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script src="../vendor/d3.min.js"></script>
+  <script type="module">
+    import { NetMap } from '../src/index.js';
+
+    const data = () => ({
+      devices: [
+        { id: 'r1', name: 'Router-1', type: 'router', status: 'up', position: { x: 0, y: 0 } },
+        { id: 'r2', name: 'Router-2', type: 'router', status: 'up', position: { x: 300, y: 0 } },
+        { id: 'sw1', name: 'Switch-1', type: 'switch', status: 'up', position: { x: 150, y: 200 } }
+      ],
+      links: [
+        { id: 'l1', source: { device: 'r1', interface: 'eth1' }, target: { device: 'r2', interface: 'eth1' }, status: 'up' },
+        { id: 'l2', source: { device: 'r2', interface: 'eth2' }, target: { device: 'sw1', interface: 'Et1' }, status: 'up' }
+      ]
+    });
+
+    const topo = new NetMap({ container: '#topology', layout: 'manual', controlsPosition: 'top-right' });
+    topo.load(data());
+    topo.fitToView();
+
+    const log = [];
+    let selected = null;      // { kind: 'device' | 'link', id }
+    let linkFrom = null;      // device id while "Link from" waits for the second device
+    let seq = 0;
+
+    const $ = (id) => document.getElementById(id);
+    const nextId = (prefix, exists) => { let id; do { id = `${prefix}${++seq}`; } while (exists(id)); return id; };
+    const hasDevice = (id) => topo.exportJSON().devices.some(d => d.id === id);
+    const hasLink = (id) => topo.exportJSON().links.some(l => l.id === id);
+    const nextIface = (deviceId) => {
+      const used = topo.exportJSON().links.flatMap(l => [l.source, l.target]).filter(e => e.device === deviceId).length;
+      return `eth${used + 1}`;
+    };
+
+    function record(type, text) {
+      log.push({ type, text });
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="ev">${type}</span> ${text}`;
+      $('log').prepend(li);
+    }
+
+    function guard(fn) {
+      $('error').textContent = '';
+      try { fn(); } catch (e) { $('error').textContent = e.message; }
+    }
+
+    function select(sel) {
+      selected = sel;
+      topo.clearLinkHighlights();
+      if (sel?.kind === 'link') topo.highlightLink(sel.id);
+      $('selection').textContent = sel ? `${sel.kind} ${sel.id}` : 'none';
+      $('btn-rename').disabled = sel?.kind !== 'device';
+      $('btn-link').disabled = sel?.kind !== 'device';
+      $('btn-remove').disabled = !sel;
+      $('rename').value = sel?.kind === 'device' ? topo.exportJSON().devices.find(d => d.id === sel.id).name : '';
+    }
+
+    function addDevice(position) {
+      const type = $('new-type').value;
+      const id = nextId(type === 'switch' ? 'sw' : type.slice(0, 1), hasDevice);
+      guard(() => topo.addDevice({ id, name: id.toUpperCase(), type, status: 'up', ...(position ? { position } : {}) }));
+    }
+
+    function stopLinking() {
+      linkFrom = null;
+      $('btn-link').classList.remove('active');
+    }
+
+    topo.on('data:add', ({ type, device, link }) =>
+      record('data:add', type === 'device' ? `device ${device.id} at ${Math.round(device.x)}, ${Math.round(device.y)}` : `link ${link.id} ${link.source.device}-${link.target.device}`));
+    topo.on('data:remove', ({ type, device, link, links }) =>
+      record('data:remove', type === 'device' ? `device ${device.id} (+${links.length} links)` : `link ${link.id}`));
+    topo.on('data:update', ({ type, newValues }) => record('data:update', `${type} ${JSON.stringify(newValues)}`));
+
+    topo.on('canvas:click', ({ point }) => {
+      if (linkFrom) { stopLinking(); return; }
+      addDevice(point);
+    });
+    topo.on('device:click', ({ device }) => {
+      if (linkFrom && linkFrom !== device.id) {
+        const from = linkFrom;
+        stopLinking();
+        guard(() => topo.addLink({
+          id: nextId('l', hasLink),
+          source: { device: from, interface: nextIface(from) },
+          target: { device: device.id, interface: nextIface(device.id) },
+          status: 'up'
+        }));
+        return;
+      }
+      select({ kind: 'device', id: device.id });
+    });
+    topo.on('link:click', ({ link }) => select({ kind: 'link', id: link.id }));
+
+    $('btn-add-center').addEventListener('click', () => addDevice(null));
+    $('btn-rename').addEventListener('click', () => guard(() => {
+      topo.updateDevice(selected.id, { name: $('rename').value });
+    }));
+    $('btn-link').addEventListener('click', () => {
+      if (linkFrom) { stopLinking(); return; }
+      linkFrom = selected.id;
+      $('btn-link').classList.add('active');
+    });
+    $('btn-remove').addEventListener('click', () => guard(() => {
+      if (selected.kind === 'device') topo.removeDevice(selected.id); else topo.removeLink(selected.id);
+      select(null);
+    }));
+    $('btn-fit').addEventListener('click', () => topo.fitToView());
+    $('btn-reset').addEventListener('click', () => { stopLinking(); select(null); topo.load(data()); });
+
+    // For the browser test (test/browser/incremental-edits.sh).
+    window.topo = topo;
+    window.editLog = log;
+    window.exampleReady = true;
+  </script>
+</body>
+</html>
